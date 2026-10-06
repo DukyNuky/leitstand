@@ -19,8 +19,10 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-verlauf-"));
 
 /* Ein fester Zeitpunkt, damit die Rechnung nachvollziehbar bleibt.
    Mittags — damit kein Test an einer Zeitzone scheitert, die den Tag
-   verschiebt. */
-const T0 = new Date("2026-08-21T12:00:05").getTime();
+   verschiebt. Heute und kein Kalenderdatum: das Schreiben räumt nach der
+   echten Uhr auf, und ein Tag, der älter ist als die Aufbewahrung, wäre
+   gelöscht, bevor der Test ihn liest. */
+const T0 = new Date().setHours(12, 0, 5, 0);
 
 test("Was in einem Takt gemessen wurde, steht als eine Zeile da — mit Spannweite", () => {
   const dir = tmp();
