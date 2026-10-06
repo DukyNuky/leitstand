@@ -12,14 +12,16 @@
 # Zugang für ghcr.io hinterlegt werden — Benutzername ist der GitHub-Name,
 # Passwort ein Token mit read:packages.
 #
-# Lieber selbst bauen statt ziehen? Dann Stack -> Repository verwenden und
-# die Zeile "image:" durch die beiden auskommentierten "build:"-Zeilen ersetzen.
+# Selbst bauen statt ziehen: "build:" steht neben "image:". Wer den Stack aus
+# dem Repository mit Bauen bereitstellt (Dockhand: "Build on deploy"), baut aus
+# dem ausgecheckten Stand und versieht das Ergebnis lokal mit dem Namen aus
+# "image:". Ohne Bauen (z.B. Web-Editor) wird das Abbild wie bisher gezogen.
 
 services:
   leitstand:
     image: ${LEITSTAND_IMAGE:-ghcr.io/dukynuky/leitstand:main}
-    # build:
-    #   context: .
+    build:
+      context: .
     container_name: leitstand
     restart: ${LEITSTAND_RESTART:-unless-stopped}
 
