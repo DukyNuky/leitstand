@@ -57,7 +57,7 @@ export function buildState(engine, secrets, bestand = null) {
     hosts,
     tunnels: inv.tunnels.map(t => tunnelView(t, engine.tunnels.get(t.id))),
     incidents: incidentViews(engine),
-    certs: certViews(hosts),
+    certs: certViews(hosts, inv.settings),
     links: linkViews(inv, byId, engine),
     integrations: integrationViews(inv, secrets, engine),
     peers: peerViews(inv, engine),
@@ -494,8 +494,11 @@ const sevRank = s => ({ crit: 0, warn: 1, info: 2 }[s] ?? 3);
 
 /* Ein nicht bewertetes Zertifikat verschwindet nicht aus der Liste — es
    verliert nur seine Ampel. Wer wissen will, was da abgelaufen ist,
-   findet es weiter; wer auf Farben schaut, wird nicht davon abgelenkt. */
-function certViews(hosts) {
+   findet es weiter; wer auf Farben schaut, wird nicht davon abgelenkt.
+   Die Grenzen sind dieselben, nach denen die Ampel des Systems schaltet —
+   sonst stünde in der Liste Gelb, während der Host grün ist. */
+function certViews(hosts, settings = {}) {
+  const warn = settings.tls_warn_days ?? 30, crit = settings.tls_crit_days ?? 14;
   return hosts
     .filter(h => h.tls && h.tls.days != null)
     .map(h => ({
@@ -506,7 +509,7 @@ function certViews(hosts) {
       selfSigned: !!h.tls.selfSigned,
       bewertet: h.tls.bewertet !== false,
       status: h.tls.bewertet === false ? "idle"
-        : h.tls.days <= 14 ? "crit" : h.tls.days <= 30 ? "warn" : "ok"
+        : h.tls.days <= crit ? "crit" : h.tls.days <= warn ? "warn" : "ok"
     }))
     .sort((a, b) => a.days - b.days);
 }

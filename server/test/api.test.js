@@ -164,6 +164,20 @@ test("Ein nicht bewertetes Zertifikat bleibt in der Liste, verliert aber die Amp
   assert.equal(certs.find(c => c.cn === "fw-b.local").status, "crit");
 });
 
+test("Die Zertifikatsliste schaltet nach den eingestellten Schwellen", () => {
+  const { e } = zweiEnden({ peer: { host: "fw-a", key: "Aqujl" } });
+  e.inv.settings.tls_warn_days = 21;
+  e.inv.settings.tls_crit_days = 7;
+  e.hosts.get("fw-a").tls = { cn: "fw-a.local", issuer: "Let's Encrypt", days: 30,
+    selfSigned: false, bewertet: true, port: 443 };
+  e.hosts.get("fw-b").tls = { cn: "fw-b.local", issuer: "Let's Encrypt", days: 10,
+    selfSigned: false, bewertet: true, port: 443 };
+
+  const certs = buildState(e, null).certs;
+  assert.equal(certs.find(c => c.cn === "fw-a.local").status, "ok", "30 Tage liegen über einer Warnschwelle von 21");
+  assert.equal(certs.find(c => c.cn === "fw-b.local").status, "warn", "10 Tage sind Warnung, noch nicht kritisch");
+});
+
 /* Ohne die Einzelprüfungen steht im Tunnel-Inspektor „antwortet nicht"
    und nirgends, welche Prüfung das sagt. Eine übersprungene ICMP-Prüfung
    ist aber gar keine Aussage über die Strecke. */
