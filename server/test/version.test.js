@@ -83,7 +83,7 @@ test("Die Fassung ist auch ohne Zustand abrufbar", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-ver-"));
   fs.writeFileSync(path.join(dir, "inventory.yaml"),
     "settings: { icmp: false }\nsites: [ { id: hq, name: Zuhause } ]\nhosts: []\ntunnels: []\nlinks: []\n");
-  const server = createServer({ inventory: path.join(dir, "inventory.yaml"),
+  const server = createServer({ anmeldung: false, inventory: path.join(dir, "inventory.yaml"),
     secrets: path.join(dir, "s.json"), state: path.join(dir, "i.json") });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;

@@ -179,16 +179,82 @@
       .catch(e => { L.live = false; L.error = e.message; fire("fail", L.error); }), 15000);
   }
 
-  /* Schreibende Aufrufe für Oberfläche und Verwaltung. */
-  L.call = async (method, path, body) => {
-    const res = await fetch(path.replace(/^\//, ""), {
+  /* Schreibende Aufrufe für Oberfläche und Verwaltung.
+
+     Fehlt die Anmeldung, wird danach gefragt und der Aufruf wiederholt —
+     wer etwas quittieren will, soll nicht erst eine Seite suchen müssen.
+     `still` ist für Aufrufe, die niemand ausgelöst hat: beim Laden der
+     Seite soll kein Fenster aufspringen. */
+  L.call = async (method, path, body, { still = false } = {}) => {
+    const ab = () => fetch(path.replace(/^\//, ""), {
       method,
       headers: body ? { "content-type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined
     });
+    let res = await ab();
+    if (res.status === 401 && !still && await L.anmelden()) res = await ab();
     let data = null;
     try { data = await res.json(); } catch {}
-    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status });
     return data;
   };
+
+  /* ---------- Anmeldung ----------
+     Ein eigenes <dialog> neben der gezeichneten Seite: die wird bei jedem
+     Durchlauf neu aufgebaut und risse einem sonst das halb getippte
+     Passwort weg. */
+  let offen = null;
+  L.onAnmeldung = () => {};
+  L.anmelden = () => offen || (offen = frage({
+    titel: "Anmelden", knopf: "Anmelden",
+    text: "Ansehen geht ohne. Zum Ändern braucht es das Passwort der Verwaltung. "
+      + "Beim ersten Start steht es im Protokoll des Dienstes (docker logs leitstand).",
+    felder: [["passwort", "Passwort", "current-password"]],
+    senden: w => ["POST", w]
+  }).finally(() => { offen = null; }));
+  L.passwortAendern = () => frage({
+    titel: "Passwort ändern", knopf: "Ändern",
+    text: "Mindestens 10 Zeichen. Alle anderen Geräte werden dabei abgemeldet.",
+    felder: [["alt", "Bisheriges Passwort", "current-password"], ["neu", "Neues Passwort", "new-password"],
+      ["noch", "Neues Passwort wiederholen", "new-password"]],
+    senden: w => {
+      if (w.neu !== w.noch) throw new Error("Die beiden neuen Passwörter sind verschieden.");
+      return ["PUT", { alt: w.alt, neu: w.neu }];
+    }
+  });
+  L.abmelden = async () => {
+    await fetch("api/anmeldung", { method: "DELETE" });
+    L.onAnmeldung(false);
+  };
+
+  function frage({ titel, text, felder, knopf, senden }) {
+    return new Promise(fertig => {
+      const d = document.createElement("dialog");
+      d.className = "anmeldung";
+      d.innerHTML = `<form><h3>${titel}</h3><p>${text}</p>
+        ${felder.map(([n, l, ac], i) => `<label class="admin-field"><span class="admin-label">${l}</span>
+          <input class="admin-input" type="password" name="${n}" autocomplete="${ac}" required${i ? "" : " autofocus"}></label>`).join("")}
+        <p class="anmeldung-fehler" role="alert"></p>
+        <div class="row" style="justify-content:flex-end;gap:8px">
+          <button class="btn" type="button">Abbrechen</button><button class="btn btn--primary">${knopf}</button></div></form>`;
+      const form = d.querySelector("form"), fehler = d.querySelector(".anmeldung-fehler");
+      let ok = false;
+      d.addEventListener("close", () => { d.remove(); fertig(ok); });
+      d.querySelector("button[type=button]").addEventListener("click", () => d.close());
+      form.addEventListener("submit", async ev => {
+        ev.preventDefault();
+        fehler.textContent = "";
+        try {
+          const [method, rumpf] = senden(Object.fromEntries(new FormData(form)));
+          const res = await fetch("api/anmeldung", { method, headers: { "content-type": "application/json" }, body: JSON.stringify(rumpf) });
+          if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `HTTP ${res.status}`);
+          ok = true;
+          d.close();
+          L.onAnmeldung(true);
+        } catch (e) { fehler.textContent = e.message; }
+      });
+      document.body.appendChild(d);
+      d.showModal();
+    });
+  }
 })();

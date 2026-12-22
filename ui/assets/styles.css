@@ -639,3 +639,12 @@ select.admin-input { font-family: var(--f-sans); cursor: pointer; }
 .admin-check { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--dim); cursor: pointer; }
 .admin-check input { accent-color: var(--accent); cursor: pointer; }
 .admin-check input:disabled { cursor: not-allowed; }
+
+/* ---------- Anmeldung ---------- */
+dialog.anmeldung { width:min(400px, calc(100vw - 32px)); padding:20px; color:var(--text); background:var(--panel);
+  border:1px solid var(--line); border-radius:var(--r); }
+dialog.anmeldung::backdrop { background:rgba(10, 14, 20, .55); }
+dialog.anmeldung h3 { margin:0 0 6px; }
+dialog.anmeldung p { margin:0 0 14px; font-size:13px; color:var(--dim); }
+dialog.anmeldung .admin-field { margin-bottom:12px; }
+dialog.anmeldung .anmeldung-fehler { color:var(--crit); margin:0 0 10px; min-height:1.3em; }

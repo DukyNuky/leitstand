@@ -43,6 +43,7 @@ settings:
   timeout: 4            # Sekunden je Einzelprüfung
   history: 120          # gespeicherte Messpunkte je Host (120 × 15 s = 30 min)
   fail_threshold: 3     # Fehlschläge in Folge, bis eine Ampel auf Rot geht
+  warn_threshold: 2     # gelbe Durchläufe in Folge, bis daraus eine Störung wird
   slow_ms: 800          # Antwortzeit, ab der es Gelb gibt
   tls_warn_days: 30
   tls_crit_days: 14

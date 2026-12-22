@@ -11,6 +11,9 @@ import YAML from "yaml";
 
 export const DEFAULTS = {
   interval: 15, timeout: 4, history: 120, fail_threshold: 3,
+  /* Wie viele gelbe Runden in Folge es für eine Störmeldung braucht. Eine
+     einzelne ist meist ein verlorenes Paket; Rot wartet darauf nicht. */
+  warn_threshold: 2,
   slow_ms: 800, tls_warn_days: 30, tls_crit_days: 14,
   icmp: true, listen: 8080, bind: "0.0.0.0",
   /* Belegungsschwellen für Platten, Speicher und Arbeitsspeicher. Sie
@@ -554,6 +557,7 @@ settings:
   interval: 15
   timeout: 4
   fail_threshold: 3
+  warn_threshold: 2
   slow_ms: 800
   tls_warn_days: 30
   tls_crit_days: 14

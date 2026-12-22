@@ -268,7 +268,8 @@ function renderAlarmstrip() {
   const stumm = überwacht.filter(h => h.reachable === false).length;
   const hostsUp = überwacht.length - stumm;
   const tunOk = state.tunnels.filter(t => t.status === "ok").length;
-  const bkOk = BACKUPS.filter(b => b.status === "ok").length;
+  const bk = BACKUPS.filter(b => b.aktiv);
+  const bkOk = bk.filter(b => b.status === "ok").length;
   /* Nur die bewerteten zählen. Ein eigensigniertes Zertifikat, das keine
      Ampel bekommt, darf auch keine Zahl in der Kopfleiste erzeugen —
      sonst bliebe die Meldung stehen, nur woanders. */
@@ -283,7 +284,8 @@ function renderAlarmstrip() {
       titel: "Systeme, die auf die Prüfung antworten — ein rotes System kann darunter sein" },
     { k:"Tunnel", v: state.tunnels.length ? `${tunOk}/${state.tunnels.length}` : "—",
       tone: !state.tunnels.length ? "idle" : tunOk === state.tunnels.length ? "ok" : "warn", go:"vpn" },
-    { k:"Backups 24 h", v: BACKUPS.length ? `${bkOk}/${BACKUPS.length}` : "—", tone: !BACKUPS.length ? "idle" : bkOk === BACKUPS.length ? "ok" : "warn", go:"compute" },
+    { k:"Backups", v: bk.length ? `${bkOk}/${bk.length}` : "—", tone: !bk.length ? "idle" : bkOk === bk.length ? "ok" : "warn", go:"compute",
+      titel: "Aktive Sicherungsaufträge, deren letzter Lauf geglückt ist" },
     { k:"Zert. knapp", v: CERTS.length ? certWarn : "—", tone: !CERTS.length ? "idle" : certWarn ? "warn" : "ok", go:"dienste" },
     { k:"Alarm-Mails", v: "—", tone:"idle", go:"post" }
   ];
@@ -537,6 +539,9 @@ function kurzLuecken() {
     Sammler gibt — auch dort zählt nur die Erreichbarkeit.` });
   if (aus) out.push({ ton: "idle", text: `<b>${aus}</b> System(e) sind von der Überwachung ausgenommen und tauchen in
     keiner Zahl auf.` });
+  const stumm = [...state.hosts, ...state.tunnels, ...SITES].filter(g => g.stummBis);
+  if (stumm.length) out.push({ ton: "warn", text: `<b>${stumm.length}</b> stummgeschaltet — Störungen erscheinen dort
+    nicht: ${stumm.map(g => `${esc(g.name || g.id)} bis ${esc(fmtWhen(g.stummBis))}`).join(", ")}.` });
   if (icmp && icmp.configured && icmp.working === false)
     out.push({ ton: "warn", text: `ICMP wird übersprungen (${esc(icmp.note || "")}) — geprüft wird nur, was einen
       offenen Port hat.` });
@@ -1251,10 +1256,11 @@ function backupPanel() {
     <div class="panel-note">Bewertet wird der <b>letzte</b> Lauf: ist danach einer geglückt, ist die Sache erledigt.
       Ein Auftrag, der noch nie lief, bleibt grau — er kann heute erst angelegt worden sein.
       ${geraten ? `<br>Wo <b>„vom Knoten"</b> steht, ließ sich der Lauf keinem einzelnen Auftrag zuordnen: Proxmox
-        schreibt die Auftragskennung erst ab neueren Fassungen in die Aufgabe. Dann gelten die Zeitpunkte aller
-        <span class="mono">vzdump</span>-Läufe dieses Knotens — bei einem einzigen Auftrag ist das dasselbe, bei
-        mehreren eine Näherung, und sie gibt sich als solche zu erkennen.` : ""}
-      <br>Ein Auftrag ohne Knotenbindung läuft auf jedem Knoten für dessen eigene Gäste — er steht deshalb bei jedem.
+        schreibt keine Auftragskennung in die Aufgabe, nur die Nummer des Gastes, und bei mehreren Gästen gar nichts.
+        Dann gelten alle Läufe dieses Knotens, die in Frage kommen — eine Näherung, und sie gibt sich als solche zu
+        erkennen.` : ""}
+      <br>Ein Auftrag steht bei jedem Knoten, auf dem gerade Gäste von ihm liegen. Von Hand gestartete Sicherungen
+      desselben Gastes zählen mit. Nach einem Umzug kennt der neue Knoten die früheren Läufe nicht.
       ${zeilen.some(b => !b.name) ? `<br>Wo <b>„ohne Bezeichnung"</b> steht, hat der Auftrag in Proxmox keinen Kommentar.
         Die Kennung darunter ist keine Bezeichnung — wer den Auftrag wiedererkennen will, trägt in Proxmox unter
         <span class="mono">Datacenter → Backup</span> einen Kommentar ein; der steht dann hier.` : ""}</div>
@@ -1264,7 +1270,8 @@ function backupPanel() {
 /* Der letzte Lauf mit seinem Ausgang. „Gelaufen" und „geglückt" sind
    zweierlei, und in dieser Spalte steht beides zusammen. */
 function laufZelle(b) {
-  if (!b.zuletzt) return '<span class="faint">noch nie gelaufen</span>';
+  if (b.verwaist) return '<span style="color:var(--warn)">sichert nichts</span><div class="t-sub">kein Gast des Auftrags zu sehen</div>';
+  if (!b.zuletzt) return `<span class="faint">${b.abgeschnitten ? "nicht unter den letzten 100 Läufen" : "noch nie gelaufen"}</span>`;
   const ton = b.letzterStatus === "fehler" ? "crit" : b.letzterStatus === "warn" ? "warn" : "ok";
   const wort = b.letzterStatus === "fehler" ? "fehlgeschlagen"
     : b.letzterStatus === "warn" ? "mit Warnungen" : "erfolgreich";
@@ -3132,7 +3139,10 @@ function viewSystem() {
       ${h && h.url ? `<a class="btn btn--sm" href="${esc(h.url)}" target="_blank" rel="noopener">${ICON.ext} Oberfläche</a>` : ""}
       ${h ? `<button class="btn btn--sm" data-action="diagnose" data-id="${esc(h.id)}">Diagnose</button>` : ""}
       <button class="btn btn--sm" data-action="check-now">Jetzt prüfen</button>
-      ${inc.length ? `<button class="btn btn--sm" data-action="silence" data-id="${esc(g.id)}" data-minutes="120">2 h stumm</button>` : ""}
+      ${g.stummBis
+        ? `<button class="btn btn--sm" data-action="silence" data-id="${esc(g.id)}" data-minutes="0" title="Störungen wieder melden">Stumm bis ${esc(fmtWhen(g.stummBis))} — aufheben</button>`
+        : h && h.monitored === false ? ""
+        : `<button class="btn btn--sm" data-action="silence" data-id="${esc(g.id)}" data-minutes="120" title="Auch vorab, vor einem Umbau">2 h stumm</button>`}
       <button class="btn btn--sm" data-action="admin-edit" data-kind="${h ? "hosts" : "tunnels"}" data-id="${esc(g.id)}">Bearbeiten</button>
     </div>
     ${g.note ? `<div class="panel-body" style="padding-bottom:0"><div class="row" style="gap:8px;align-items:flex-start">
@@ -4181,7 +4191,8 @@ async function silenceHost(id, minutes) {
   if (!requireLive()) return;
   try {
     await window.LEITSTAND.call("POST", `/api/hosts/${encodeURIComponent(id)}/silence`, { minutes });
-    toast("Stummgeschaltet", `${id} meldet sich für ${minutes} Minuten nicht.`, "ok");
+    toast(minutes ? "Stummgeschaltet" : "Wieder laut",
+      minutes ? `${id} meldet sich für ${minutes} Minuten nicht.` : `${id} meldet Störungen ab sofort wieder.`, "ok");
     state.inspector = null;
   } catch (e) { toast("Nicht stummgeschaltet", e.message, "crit"); }
   render();
@@ -4645,7 +4656,11 @@ document.addEventListener("click", ev => {
     case "mailtab": state.mailTab = el.dataset.tab; render(); break;
 
     case "ack": ackIncident(el.dataset.id); break;
-    case "silence": silenceHost(el.dataset.id, Number(el.dataset.minutes) || 120); break;
+    case "silence": silenceHost(el.dataset.id, Number(el.dataset.minutes ?? 120)); break;
+    case "anmelden": window.LEITSTAND.anmelden(); break;
+    case "abmelden": window.LEITSTAND.abmelden().catch(e => toast("Nicht abgemeldet", e.message, "crit")); break;
+    case "passwort": window.LEITSTAND.passwortAendern()
+      .then(ok => { if (ok) toast("Passwort geändert", "Alle anderen Geräte sind abgemeldet.", "ok"); }); break;
     case "check-now": checkNow(); break;
     case "diagnose": diagnose(el.dataset.id); break;
     case "diagnose-text": if (state.diagnose) { state.diagnose.text = !state.diagnose.text; render(); } break;
@@ -4883,47 +4898,12 @@ function markSource() {
   }
 }
 
-(() => {
-  const { view, arg } = ausAdresse();
-  if (RENDERERS[view]) state.view = view;
-  /* Ohne Ansicht in der Adresse entscheidet der Schirm: auf einem Telefon
-     ist die Kurzlage die einzige Seite, die man im Gehen lesen kann; auf
-     einem Schirm bleibt es beim Lagebild. Nur die Vorauswahl hängt daran —
-     erreichbar sind beide von überall, und ein Lesezeichen mit Ansicht
-     sticht diese Regel. */
-  else if (schmalerSchirm()) state.view = "kurz";
-  /* Eine Detailseite ist verlinkbar: geladen wird sie erst, wenn der
-     Dienst antwortet — vorher gäbe es nichts zu zeigen. */
-  if (view === "system" && arg) state.detail = { id: arg, tage: 1, daten: null, busy: true, error: null, geladen: 0 };
-
-  const L = window.LEITSTAND;
-  if (!L) { state.offline = "Kein Dienst erreichbar"; render(); markSource(); return; }
-
-  /* Angemeldet wird immer — auch dann, wenn der erste Zustand längst da ist.
-
-     Hier stand einmal `if (L.pending)`: nur wer früh genug dran war, bekam
-     die Anmeldung. Auf dem Telefon lädt diese Datei über dieselbe langsame
-     Strecke wie die Antwort des Dienstes, und war die Antwort zuerst da,
-     meldete sich niemand mehr an. Die Seite behauptete dann, es gäbe keinen
-     Dienst — und blieb dabei, weil auch „Erneut verbinden" nur einen
-     Zustand holte, den keiner mehr entgegennahm. Am Schreibtisch fiel das
-     nie auf: dort liegt app.js im Zwischenspeicher und ist vorher da.
-
-     Der Zustandsstrom reicht einer späten Anmeldung jetzt nach, was sie
-     verpasst hat; hier wird nur noch die Anzeige darauf eingestellt. */
-  state.connecting = !!L.pending;
-  L.onState(st => { applyLive(st); if (!state.adminLoaded) loadAdmin(); });
-  L.onFail(msg => { state.connecting = false; state.offline = msg; renderLive(); markSource(); });
-  L.onStale(() => { renderLive(); markSource(); });
-  render();
-  markSource();
-})();
-
 /* ---------- Verwaltung: Daten und Aktionen ---------- */
 async function loadAdmin() {
   if (!LIVE()) return;
   try {
-    const inv = await window.LEITSTAND.call("GET", "/api/admin/inventory");
+    const inv = await window.LEITSTAND.call("GET", "/api/admin/inventory", undefined, { still: true });
+    state.angemeldet = true;
     state.credentials = inv.credentials || {};
     state.settings = inv.settings || state.settings;
     state.invFile = inv.file || null;
@@ -4941,7 +4921,11 @@ async function loadAdmin() {
     /* Steht ein Formular offen, gilt dasselbe wie für den Zustandsstrom:
        nur die Schublade, die Seite darunter wartet. */
     if (formularOffen()) zeichneFormular(); else render();
-  } catch (e) { console.warn("Verwaltung nicht ladbar:", e.message); }
+  } catch (e) {
+    if (e.status !== 401) return console.warn("Verwaltung nicht ladbar:", e.message);
+    state.angemeldet = false;
+    if (state.view === "verwaltung") render();
+  }
 }
 
 function openForm(kind, mode, id) {
@@ -5642,6 +5626,13 @@ npm start        # danach http://localhost:8080</pre>
     <div class="row" style="margin-top:14px"><button class="btn btn--primary" data-action="reconnect">Erneut verbinden</button></div>
   </div></div>`;
 
+  if (state.angemeldet === false) return `<div class="panel"><div class="panel-body">
+    <div class="sec-title">Anmeldung nötig</div>
+    <p class="muted" style="margin:0 0 12px;max-width:64ch">Ansehen darf den Stand jeder in diesem Netz. Ändern nicht:
+    von hier aus lassen sich Systeme anlegen und löschen und Zugangsdaten hinterlegen.</p>
+    <button class="btn btn--primary" data-action="anmelden">Anmelden</button>
+  </div></div>`;
+
   const tabs = [["hosts", "Systeme"], ["sites", "Standorte"], ["tunnels", "Tunnel"], ["links", "Startseite"],
     ["settings", "Schwellwerte"], ["staende", "Sicherung"]];
   const tab = state.adminTab || "hosts";
@@ -5649,6 +5640,8 @@ npm start        # danach http://localhost:8080</pre>
   const head = `<div class="row row-wrap">
     <div class="seg">${tabs.map(([id, l]) => `<button data-action="admintab" data-tab="${id}" aria-pressed="${tab === id}">${esc(l)}</button>`).join("")}</div>
     <div class="spacer"></div>
+    <button class="btn btn--ghost" data-action="passwort">Passwort ändern</button>
+    <button class="btn btn--ghost" data-action="abmelden">Abmelden</button>
     <button class="btn" data-action="admin-reload" title="inventory.yaml erneut von der Platte lesen — für Änderungen von Hand">Bestand neu einlesen</button>
     <button class="btn" data-action="check-now">Jetzt prüfen</button>
     ${neuWort ? `<button class="btn btn--primary" data-action="admin-new" data-kind="${tab}">+ ${neuWort}</button>` : ""}
@@ -5913,6 +5906,7 @@ function adminSettings() {
       ${f("interval", "Abstand der Durchläufe", "Sekunden zwischen zwei Runden")}
       ${f("timeout", "Zeitlimit je Prüfung", "Sekunden")}
       ${f("fail_threshold", "Fehlschläge bis Rot", "davor gilt Gelb")}
+      ${f("warn_threshold", "Gelbe Runden bis zur Störung", "eine einzelne ist meist ein Aussetzer; Rot meldet sofort")}
       ${f("slow_ms", "Grenze „langsam“", "Millisekunden bis Gelb")}
       ${f("tls_warn_days", "Zertifikat: Warnung", "Tage Restlaufzeit")}
       ${f("tls_crit_days", "Zertifikat: kritisch", "Tage Restlaufzeit")}
@@ -6339,3 +6333,52 @@ function formRumpf(f) {
         </div></div>
       </div>` : ""}`;
 }
+
+/* ============================================================
+   Start
+
+   Steht mit Absicht ganz unten. Ist der erste Zustand schon da, wenn diese
+   Datei geladen wird, zeichnet der Block sofort — und alles, was weiter
+   unten stünde, gäbe es dann noch nicht. Beim Neuladen auf #/verwaltung
+   blieb die Seite dadurch leer.
+   ============================================================ */
+(() => {
+  const { view, arg } = ausAdresse();
+  if (RENDERERS[view]) state.view = view;
+  /* Ohne Ansicht in der Adresse entscheidet der Schirm: auf einem Telefon
+     ist die Kurzlage die einzige Seite, die man im Gehen lesen kann; auf
+     einem Schirm bleibt es beim Lagebild. Nur die Vorauswahl hängt daran —
+     erreichbar sind beide von überall, und ein Lesezeichen mit Ansicht
+     sticht diese Regel. */
+  else if (schmalerSchirm()) state.view = "kurz";
+  /* Eine Detailseite ist verlinkbar: geladen wird sie erst, wenn der
+     Dienst antwortet — vorher gäbe es nichts zu zeigen. */
+  if (view === "system" && arg) state.detail = { id: arg, tage: 1, daten: null, busy: true, error: null, geladen: 0 };
+
+  const L = window.LEITSTAND;
+  if (!L) { state.offline = "Kein Dienst erreichbar"; render(); markSource(); return; }
+
+  /* Angemeldet wird immer — auch dann, wenn der erste Zustand längst da ist.
+
+     Hier stand einmal `if (L.pending)`: nur wer früh genug dran war, bekam
+     die Anmeldung. Auf dem Telefon lädt diese Datei über dieselbe langsame
+     Strecke wie die Antwort des Dienstes, und war die Antwort zuerst da,
+     meldete sich niemand mehr an. Die Seite behauptete dann, es gäbe keinen
+     Dienst — und blieb dabei, weil auch „Erneut verbinden" nur einen
+     Zustand holte, den keiner mehr entgegennahm. Am Schreibtisch fiel das
+     nie auf: dort liegt app.js im Zwischenspeicher und ist vorher da.
+
+     Der Zustandsstrom reicht einer späten Anmeldung jetzt nach, was sie
+     verpasst hat; hier wird nur noch die Anzeige darauf eingestellt. */
+  state.connecting = !!L.pending;
+  L.onState(st => { applyLive(st); if (!state.adminLoaded && state.angemeldet !== false) loadAdmin(); });
+  L.onAnmeldung = ja => {
+    state.angemeldet = ja;
+    if (ja) loadAdmin();
+    else { state.adminLoaded = false; state.credentials = {}; state.rawLinks = null; state.form = null; render(); }
+  };
+  L.onFail(msg => { state.connecting = false; state.offline = msg; renderLive(); markSource(); });
+  L.onStale(() => { renderLive(); markSource(); });
+  render();
+  markSource();
+})();

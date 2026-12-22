@@ -451,6 +451,8 @@ export function schnittstellenUebersicht(d) {
    ist — davor hängt ein Modem-Router, der die eigentliche trägt. Diese
    Unterscheidung gehört in die Anzeige, sonst führt die gelesene
    Adresse genauso in die Irre wie die veraltete getippte. */
+const TUNNEL = /^(wg|ovpn|ipsec|gif|gre|tun|tap|zt|tailscale)/i;
+
 export function uplinks(out, roh) {
   const liste = Array.isArray(roh) ? roh
     : Array.isArray(roh?.rows) ? roh.rows
@@ -468,7 +470,7 @@ export function uplinks(out, roh) {
     const v4 = adressen(e.ipv4, e.addr4);
     const v6 = adressen(e.ipv6, e.addr6);
     return {
-      name: e.identifier || e.device || "—",
+      name: String(e.identifier || e.device || "—"),
       geraet: e.device || null,
       beschreibung: e.description || null,
       zustand: e.status ? String(e.status).toLowerCase() : null,
@@ -483,11 +485,17 @@ export function uplinks(out, roh) {
     };
   });
 
-  /* Was am Standort steht, ist die erste Adresse des ersten Anschlusses,
-     der eine hat — mehr kann eine einzelne Zeile nicht tragen. Alles
-     Weitere steht auf der Seite des Geräts. */
-  const ersteV4 = out.uplinks.find(u => u.ipv4);
-  const ersteV6 = out.uplinks.find(u => u.ipv6);
+  /* Was am Standort steht, ist eine einzelne Zeile. Ein Gateway tragen
+     aber auch VPN-Schnittstellen, und in welcher Reihenfolge OPNsense sie
+     nennt, sagt nichts: an einer Anlage mit vier Tunneln stand das
+     Transfernetz als WAN-Adresse da. Also der Reihe nach: echter Anschluss
+     vor Tunnel, öffentliche Adresse vor privater, dann die Kennung `wan`.
+     Alles Weitere steht auf der Seite des Geräts. */
+  const rang = (u, a) => (TUNNEL.test(u.geraet || "") ? 4 : 0) + (a.privat ? 2 : 0) + (u.name.toLowerCase() === "wan" ? 0 : 1);
+  const beste = feld => out.uplinks.filter(u => u[feld] && !/^fe80:/i.test(u[feld].ip))
+    .sort((x, y) => rang(x, x[feld]) - rang(y, y[feld]))[0];
+  const ersteV4 = beste("ipv4");
+  const ersteV6 = beste("ipv6");                  /* fe80:: gilt nur auf der Leitung selbst */
   out.wan = ersteV4?.ipv4?.ip || null;
   out.wanPraefix = ersteV4?.ipv4?.praefix ?? null;
   out.wanPrivat = ersteV4?.ipv4?.privat ?? null;

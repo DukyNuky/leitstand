@@ -6,6 +6,7 @@
 
    Im Container:
      docker exec leitstand node src/cli.js pve-01
+     docker exec leitstand node src/cli.js passwort     neues Passwort für die Verwaltung
 
    Nützlich, wenn die Oberfläche gerade nicht erreichbar ist oder man das
    Ergebnis in eine Meldung kopieren will. Läuft gegen denselben Bestand
@@ -16,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as Inv from "./inventory.js";
 import { Secrets } from "./secrets.js";
+import { Zugang } from "./zugang.js";
 import { diagnoseHost, alsText } from "./diagnose.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,6 +36,7 @@ if (args.includes("-h") || args.includes("--hilfe") || args.includes("--help")) 
   node src/cli.js                 Übersicht aller Systeme mit Sammler
   node src/cli.js <kennung>       ein System, jeder Aufruf einzeln
   node src/cli.js --alle          jedes System, jeder Aufruf einzeln
+  node src/cli.js passwort        neues Passwort für die Verwaltung erzeugen
 
 Der Bestand kommt aus LEITSTAND_INVENTORY, sonst aus dem
 Arbeitsverzeichnis, sonst von neben dem Programm.`);
@@ -41,6 +44,16 @@ Arbeitsverzeichnis, sonst von neben dem Programm.`);
 }
 
 const datei = bestandPfad();
+
+/* Passwort vergessen: wer hier einen Befehl ausführen kann, kommt ohnehin
+   an die Datei. Der laufende Dienst übernimmt es ohne Neustart. */
+if (args[0] === "passwort") {
+  const ziel = process.env.LEITSTAND_ZUGANG || path.join(path.dirname(datei), "zugang.json");
+  let erzeugt = false;
+  const z = new Zugang(ziel, { melde: t => { erzeugt = true; console.log(t); } });
+  if (!erzeugt) console.log(`Neues Passwort für die Verwaltung: ${z.setzeNeu()}\nAlle bisherigen Anmeldungen sind beendet.`);
+  process.exit(0);
+}
 let inv;
 try { inv = Inv.load(datei); }
 catch (e) { console.error(`Bestand nicht lesbar (${datei}):\n${e.message}`); process.exit(2); }

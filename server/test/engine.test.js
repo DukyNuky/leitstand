@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
 import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import * as Inv from "../src/inventory.js";
 import { Engine, findePeer, frischerPeer, peerAbstand, tlsBewerten } from "../src/engine.js";
 
@@ -15,7 +18,7 @@ function openPort() {
 
 function inventoryFor(port) {
   return Inv.normalize({
-    settings: { interval: 60, timeout: 1, fail_threshold: 3, icmp: false, history: 10 },
+    settings: { interval: 60, timeout: 1, fail_threshold: 3, warn_threshold: 1, icmp: false, history: 10 },
     sites: [{ id: "hq", name: "HQ" }],
     hosts: [{ id: "ziel", type: "other", site: "hq", ip: "127.0.0.1", checks: [{ kind: "tcp", port }] }],
     tunnels: [], links: []
@@ -708,4 +711,81 @@ test("Ein einzelnes System darf sein Zertifikat ganz aus der Bewertung nehmen", 
   const echt = { selfSigned: false, days: 3 };
   assert.equal(tlsBewerten({ id: "a", tls_ignore: true }, echt, {}), false);
   assert.equal(tlsBewerten({ id: "a" }, echt, {}), true);
+});
+
+/* ============================================================
+   Aussetzer, Ausnahmen und Ruhe
+   ============================================================ */
+
+test("Eine einzelne gelbe Runde ist noch keine Störung, die zweite schon", async () => {
+  const p = await openPort();
+  const inv = inventoryFor(p.port);
+  inv.settings.warn_threshold = 2;
+  const e = new Engine(inv);
+  await p.close();
+  await e.runOnce();
+  assert.equal(e.hosts.get("ziel").status, "warn", "die Ampel zeigt den Aussetzer sofort");
+  assert.equal(e.incidents.size, 0);
+  assert.equal(e.seq, 0, "und er verbraucht keine Störungsnummer");
+  await e.runOnce();
+  assert.equal(e.incidents.size, 1);
+});
+
+test("Rot wartet nicht auf eine Wiederholung", async () => {
+  const p = await openPort();
+  const inv = inventoryFor(p.port);
+  Object.assign(inv.settings, { warn_threshold: 5, fail_threshold: 1 });
+  const e = new Engine(inv);
+  await p.close();
+  await e.runOnce();
+  assert.equal([...e.incidents.values()][0].sev, "crit");
+});
+
+test("Wer von der Überwachung ausgenommen wird, nimmt seine Störung mit", async () => {
+  const p = await openPort();
+  const inv = inventoryFor(p.port);
+  const e = new Engine(inv);
+  await p.close();
+  await e.runOnce();
+  assert.equal(e.incidents.size, 1);
+  e.reload({ ...inv, hosts: inv.hosts.map(h => ({ ...h, monitor: false })) });
+  assert.equal(e.incidents.size, 0, "sofort, nicht erst nach dem nächsten Durchlauf");
+  assert.equal(e.hosts.get("ziel").status, "idle");
+  await e.runOnce();
+  assert.equal(e.incidents.size, 0);
+});
+
+/* So lag es im Betrieb: seit Wochen ausgenommen, die Störung stand noch da. */
+test("Eine liegengebliebene Störung eines ausgenommenen Systems verschwindet nach dem Neustart", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-alt-"));
+  try {
+    const statePath = path.join(dir, "incidents.json");
+    fs.writeFileSync(statePath, JSON.stringify({ seq: 7, incidents: [["ziel/host.unreachable", { id: "INC-0007", host: "ziel", sev: "crit" }]] }));
+    const inv = inventoryFor(9);
+    inv.hosts[0].monitor = false;
+    const e = new Engine(inv, { statePath });
+    assert.equal(e.incidents.size, 1);
+    await e.runOnce();
+    assert.equal(e.incidents.size, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Stummschalten gilt auch für Störungen, die es noch nicht gibt — und über einen Neustart", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-stumm-"));
+  try {
+    const statePath = path.join(dir, "incidents.json");
+    const p = await openPort();
+    const inv = inventoryFor(p.port);
+    const e = new Engine(inv, { statePath });
+    const bis = e.silence("ziel", 60);
+    await p.close();
+    await e.runOnce();
+    assert.equal([...e.incidents.values()][0].silencedUntil, bis);
+
+    const neu = new Engine(inv, { statePath });
+    assert.equal(neu.stummBis("ziel"), bis);
+    neu.silence("ziel", 0);
+    assert.equal(neu.stummBis("ziel"), null);
+    assert.equal([...neu.incidents.values()][0].silencedUntil, null, "aufheben wirkt auch auf die offene Störung");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

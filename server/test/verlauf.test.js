@@ -158,7 +158,7 @@ links: []
 test("Der Dienst schreibt Messwerte und gibt sie über /api/verlauf zurück", async () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, "inventory.yaml"), BESTAND);
-  const srv = createServer({
+  const srv = createServer({ anmeldung: false,
     inventory: path.join(dir, "inventory.yaml"),
     secrets: path.join(dir, "secrets.json"),
     state: path.join(dir, "incidents.json")
@@ -238,7 +238,7 @@ test("Zu einer Schnittstelle wird keine Ampel behauptet", () => {
 test("Der Dienst gibt auch die Reihe einer einzelnen Schnittstelle heraus", async () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, "inventory.yaml"), BESTAND);
-  const srv = createServer({
+  const srv = createServer({ anmeldung: false,
     inventory: path.join(dir, "inventory.yaml"),
     secrets: path.join(dir, "secrets.json"),
     state: path.join(dir, "incidents.json")

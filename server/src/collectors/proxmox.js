@@ -107,6 +107,8 @@ function hintFor(r) {
 }
 
 /* ---------- Proxmox VE ---------- */
+const LAEUFE_MAX = 100;                           /* so viele vzdump-Aufgaben werden je Knoten gelesen */
+
 export async function collectPve(host, cred, settings) {
   const grenze = schwellenFuer(host, settings);
   const [nodesRes, verRes, resRes, clusterRes] = await Promise.all([
@@ -141,7 +143,7 @@ export async function collectPve(host, cred, settings) {
     api(host, "pve", cred, `/nodes/${encodeURIComponent(me.node)}/status`),
     api(host, "pve", cred, `/nodes/${encodeURIComponent(me.node)}/apt/update`),
     api(host, "pve", cred, "/cluster/backup"),
-    api(host, "pve", cred, `/nodes/${encodeURIComponent(me.node)}/tasks?typefilter=vzdump&limit=100`)
+    api(host, "pve", cred, `/nodes/${encodeURIComponent(me.node)}/tasks?typefilter=vzdump&limit=${LAEUFE_MAX}`)
   ]);
   knotenstatus(out, statusRes.ok ? statusRes.data?.data : null);
   pakete(out, aptRes);
@@ -196,10 +198,11 @@ export async function collectPve(host, cred, settings) {
   }
 
   /* Erst jetzt, nach der Bestandsliste: die Aufträge nennen ihre Gäste als
-     Nummern, und wer 141 ist, steht in `out.guests`. Ohne die Liste bleibt
-     es bei der Anzahl — eine Zahl ist immer noch besser als ein Name, der
-     zum falschen Gast gehört. */
-  sicherungen(out, jobsRes, dumpRes, me.node, out.guests);
+     Nummern. Wer 141 ist und auf welchem Knoten er liegt, steht dort — für
+     den ganzen Verbund, denn die Aufträge gelten verbundweit. Ohne die
+     Liste (null) bleibt es bei der Anzahl. */
+  const gaeste = (resRes.ok ? resRes.data?.data || [] : []).filter(x => x.type === "qemu" || x.type === "lxc");
+  sicherungen(out, jobsRes, dumpRes, me.node, gaeste.length ? gaeste : null);
 
   if (clusterRes.ok) {
     const cl = (clusterRes.data?.data || []).find(x => x.type === "cluster");
@@ -228,7 +231,7 @@ export async function collectPve(host, cred, settings) {
   else if (fullest && fullest.used >= grenze.disk_warn) { out.status = "warn"; out.note = `Speicher ${fullest.name} zu ${fullest.used} % belegt`; }
   else if (schief) { out.status = "warn"; out.note = `Sicherung ${auftragWort(schief)} lief mit Warnungen — ein Gast blieb liegen`; }
   else if (!out.note && out.backupNote) out.note = out.backupNote;
-  else if (!out.note && (out.backupJobs || []).some(j => j.aktiv && !j.zuletzt))
+  else if (!out.note && (out.backupJobs || []).some(j => j.aktiv && !j.zuletzt && !j.verwaist && !j.abgeschnitten))
     out.note = "Ein eingerichteter Sicherungsauftrag ist noch nie gelaufen";
   /* Ausstehende Pakete sind ein Hinweis, keine Störung — sie stehen als
      Notiz da und drehen die Ampel nicht. Dieselbe Zurückhaltung wie bei
@@ -246,14 +249,24 @@ export async function collectPve(host, cred, settings) {
    Ereignis, und nur das zweite sagt, ob heute Nacht etwas gesichert
    wurde.
 
-   Zusammenführen lassen sie sich nur, soweit Proxmox es zulässt. Bei
-   einem geplanten Lauf trägt die Aufgabe je nach Fassung die Kennung des
-   Auftrags — und je nach Fassung eben nicht. Steht sie da, gehören die
-   Zeitpunkte zum Auftrag; steht sie nicht da, gelten die des Knotens.
-   Welches von beidem eine Zeile zeigt, steht als `quelle` dabei: eine
-   Zuordnung zu behaupten, die Proxmox nicht hergibt, wäre schlimmer als
-   eine ungenaue, die sich zu erkennen gibt. */
-function sicherungen(out, jobsRes, dumpRes, node, guests) {
+   Den Auftrag nennt die Aufgabe nicht. Ihre Kennung ist die **Nummer des
+   Gastes**, wenn der Lauf auf diesem Knoten genau einen mitnimmt, und
+   sonst leer (PVE/API2/VZDump.pm: `$taskid = $local_vmids->[0] if
+   scalar(@{$local_vmids}) == 1`). Hat ein Knoten keinen Gast des Auftrags,
+   startet er gar keine Aufgabe. Daraus folgt die Zuordnung:
+
+     ein Gast hier      -> die Läufe mit dessen Nummer          („gast")
+     mehrere Gäste hier -> die Läufe ohne Kennung, sofern nur ein
+                           einziger Auftrag sie erzeugt haben kann („auftrag")
+     kein Gast hier     -> der Auftrag steht nicht bei diesem Knoten
+     sonst              -> alle Läufe, die in Frage kommen       („knoten")
+
+   Vorher galt für jeden Auftrag der letzte Lauf des Knotens. Eine um 4:30
+   gescheiterte Sicherung war damit um 6:00 wieder grün — sobald ein ganz
+   anderer Auftrag geglückt war.
+
+   Woher die Zeitpunkte einer Zeile stammen, steht als `quelle` dabei. */
+function sicherungen(out, jobsRes, dumpRes, node, gaeste) {
   if (!dumpRes.ok && !jobsRes.ok) {
     out.backupJobs = null;
     out.backupLaeufe = null;
@@ -276,32 +289,62 @@ function sicherungen(out, jobsRes, dumpRes, node, guests) {
     return;
   }
 
-  out.backupJobs = (jobsRes.data?.data || [])
-    /* Ein Auftrag ohne Knotenbindung läuft auf jedem Knoten, jeder für
-       seine eigenen Gäste — er gehört deshalb auch auf jeden Knoten. */
+  const voll = dumpRes.ok && (dumpRes.data?.data || []).length >= LAEUFE_MAX;
+  const auftraege = (jobsRes.data?.data || [])
     .filter(j => j && (!j.node || j.node === node))
-    .map(j => {
-      const eigene = j.id ? laeufe.filter(l => l.auftrag === j.id) : [];
-      return {
-        id: j.id || null,
-        /* Die Kennung ist kein Name. `backup-9f8e7d6c-4321` stand als
-           Auftragsname in der Tabelle und in jeder Störmeldung — daran
-           erkennt niemand, welche Sicherung gemeint ist. Ohne Kommentar
-           in Proxmox bleibt der Name deshalb leer, und angezeigt wird,
-           was den Auftrag wirklich beschreibt: sein Umfang. */
-        name: j.comment || null,
-        aktiv: j.enabled === undefined || j.enabled === 1 || j.enabled === true || j.enabled === "1",
-        zeitplan: j.schedule || zeitplan(j.dow, j.starttime),
-        ziel: j.storage || null,
-        modus: j.mode || null,
-        umfang: umfang(j, guests),
-        naechster: zeitpunkt(j["next-run"] ?? j.next_run),
-        node: j.node || null,
-        /* Woher die Zeitpunkte stammen — siehe oben. */
-        quelle: eigene.length ? "auftrag" : "knoten",
-        ...zeitpunkte(eigene.length ? eigene : laeufe)
-      };
-    });
+    .map(j => ({ j, hier: gaesteHier(j, node, gaeste) }))
+    .filter(({ hier }) => hier === null || hier === "verwaist" || hier.length);
+  /* Wer hier Läufe ohne Gastnummer erzeugen kann. Bei einem Pool weiß man
+     es nicht, also zählt er mit. */
+  const sammelnd = auftraege.filter(({ hier }) => hier === null || (Array.isArray(hier) && hier.length > 1)).length;
+
+  out.backupJobs = auftraege.map(({ j, hier }) => {
+    let quelle = "auftrag", eigene = j.id ? laeufe.filter(l => l.auftrag === j.id) : [];
+    if (hier === "verwaist") eigene = [];
+    else if (!eigene.length) {
+      if (hier === null) { quelle = "knoten"; eigene = laeufe; }
+      else if (hier.length === 1) { quelle = "gast"; eigene = laeufe.filter(l => String(l.auftrag) === hier[0]); }
+      else { quelle = sammelnd === 1 ? "auftrag" : "knoten"; eigene = laeufe.filter(l => !l.auftrag); }
+    }
+    return {
+      id: j.id || null,
+      /* Die Kennung ist kein Name. `backup-9f8e7d6c-4321` stand als
+         Auftragsname in der Tabelle und in jeder Störmeldung — daran
+         erkennt niemand, welche Sicherung gemeint ist. Ohne Kommentar
+         in Proxmox bleibt der Name deshalb leer, und angezeigt wird,
+         was den Auftrag wirklich beschreibt: sein Umfang. */
+      name: j.comment || null,
+      aktiv: j.enabled === undefined || j.enabled === 1 || j.enabled === true || j.enabled === "1",
+      zeitplan: j.schedule || zeitplan(j.dow, j.starttime),
+      ziel: j.storage || null,
+      modus: j.mode || null,
+      umfang: umfang(j, gaeste),
+      naechster: zeitpunkt(j["next-run"] ?? j.next_run),
+      node: j.node || null,
+      /* Kein Gast des Auftrags ist im Verbund zu sehen: er sichert nichts. */
+      verwaist: hier === "verwaist",
+      /* Kein Lauf gefunden, aber die gelesene Liste war voll — dann heißt
+         das nicht „nie". */
+      abgeschnitten: voll && !eigene.length,
+      quelle,
+      ...zeitpunkte(eigene)
+    };
+  });
+}
+
+/* Welche Gäste eines Auftrags auf diesem Knoten liegen, als Nummern.
+   null heißt „nicht zu sagen", „verwaist" heißt „nirgends im Verbund". */
+function gaesteHier(j, node, gaeste) {
+  if (!gaeste) return null;
+  const hier = gaeste.filter(g => g.node === node).map(g => String(g.vmid));
+  if (j.all === 1 || j.all === "1" || j.all === true) {
+    const aus = new Set(alsListe(j.exclude));
+    return hier.filter(id => !aus.has(id));
+  }
+  const ids = new Set(alsListe(j.vmid));
+  if (!ids.size) return null;                     /* Pool — wer darin ist, steht hier nicht */
+  if (!gaeste.some(g => ids.has(String(g.vmid)))) return "verwaist";
+  return hier.filter(id => ids.has(id));
 }
 
 /* Aus einer nach Zeit absteigenden Liste die drei Zeitpunkte, um die es

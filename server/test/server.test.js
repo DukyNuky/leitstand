@@ -28,7 +28,7 @@ before(async () => {
   fake = fakeProxmox(); fakeUrl = await listenFake(fake);
   await new Promise(r => { openSrv = net.createServer(c => c.end()); openSrv.listen(0, "127.0.0.1", () => { openPort = openSrv.address().port; r(); }); });
 
-  srv = createServer({
+  srv = createServer({ anmeldung: false,
     inventory: path.join(dir, "inventory.yaml"),
     secrets: path.join(dir, "secrets.json"),
     state: path.join(dir, "incidents.json")
@@ -66,7 +66,7 @@ test("Der Zustand nennt die Bestandsdatei und ob der Dienst sie selbst angelegt 
   assert.equal(body.meta.runtime.bestand.angelegt, false, "diese Datei lag schon da");
 
   const leer = fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-leer-"));
-  const zweiter = createServer({
+  const zweiter = createServer({ anmeldung: false,
     inventory: path.join(leer, "inventory.yaml"),
     secrets: path.join(leer, "secrets.json"),
     state: path.join(leer, "incidents.json"),
@@ -93,7 +93,7 @@ test("Frühere Stände lassen sich ansehen und zurückholen", async () => {
   const eigen = fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-stand-"));
   const datei = path.join(eigen, "inventory.yaml");
   fs.writeFileSync(datei, START);
-  const s2 = createServer({ inventory: datei, secrets: path.join(eigen, "secrets.json"), state: path.join(eigen, "incidents.json") });
+  const s2 = createServer({ anmeldung: false, inventory: datei, secrets: path.join(eigen, "secrets.json"), state: path.join(eigen, "incidents.json") });
   await new Promise(r => s2.listen(0, "127.0.0.1", r));
   const an = `http://127.0.0.1:${s2.address().port}`;
   const ruf = async (m, pfad, body) => {

@@ -44,18 +44,19 @@ function fakeDom() {
   return { document, ziele };
 }
 
-function ladeUi({ live = true } = {}) {
+function ladeUi({ live = true, hash = "", zustand = null } = {}) {
   const { document, ziele } = fakeDom();
   const ausgabe = [];
   const LEITSTAND = {
     live, pending: false, stale: false, lastRun: null, interval: 15, error: null,
-    onState() {}, onFail() {}, onStale() {},
+    /* Wie live.js: wer sich spät anmeldet, bekommt den Stand sofort nachgereicht. */
+    onState(fn) { if (zustand) fn(zustand); }, onFail() {}, onStale() {},
     call: async () => ({}), retry() {}
   };
   const sandbox = {
     document, console,
     window: { LEITSTAND, matchMedia: () => ({ matches: true }), open() {}, addEventListener() {}, confirm: () => true },
-    location: { hash: "" },
+    location: { hash },
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval,
     Intl, Math, Date, JSON, fetch: async () => ({ ok: false })
   };
@@ -133,7 +134,7 @@ async function baueZustand(text) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-ui-"));
   const datei = path.join(dir, "inventory.yaml");
   fs.writeFileSync(datei, text);
-  const server = createServer({ inventory: datei, secrets: path.join(dir, "s.json"), state: path.join(dir, "i.json") });
+  const server = createServer({ anmeldung: false, inventory: datei, secrets: path.join(dir, "s.json"), state: path.join(dir, "i.json") });
   await server.engine.runOnce();
   const { buildState } = await import("../src/api.js");
   return buildState(server.engine, server.secrets);
@@ -831,7 +832,7 @@ links: []
       "dns-01": { user: ADGUARD_USER, password: ADGUARD_PASS },
       "ptr-01": { token: PORTAINER_TOKEN }
     }));
-    const server = createServer({
+    const server = createServer({ anmeldung: false,
       inventory: path.join(dir, "inventory.yaml"),
       secrets: path.join(dir, "secrets.json"),
       state: path.join(dir, "incidents.json")
@@ -954,7 +955,7 @@ links: []
     fs.writeFileSync(path.join(dir, "secrets.json"), JSON.stringify({
       "pve-hq-01": { user: "leitstand@pve", tokenId: "ro", secret: "1a2b3c4d-0000-1111-2222-333344445555" }
     }));
-    const server = createServer({
+    const server = createServer({ anmeldung: false,
       inventory: path.join(dir, "inventory.yaml"),
       secrets: path.join(dir, "secrets.json"),
       state: path.join(dir, "incidents.json")
@@ -1722,6 +1723,36 @@ test("Wo die Zuordnung nur der Knoten hergibt, steht das dabei", async () => {
   assert.match(html, /Auftragskennung/, "und darunter, warum das so ist");
 });
 
+test("Ein Auftrag ohne Gast sagt, dass er nichts sichert", async () => {
+  const html = await mitSicherungen([{ host: "web", hostName: "web", id: "alt", name: "Alt", aktiv: true, zuletzt: null, verwaist: true, status: "idle" }]);
+  assert.match(html, /sichert nichts/);
+  assert.ok(!/noch nie gelaufen/.test(html));
+});
+
+test("Ohne Anmeldung zeigt die Verwaltung den Weg hinein statt leerer Tabellen", async () => {
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(await echterZustand());
+  ui.state.angemeldet = false;
+  ui.state.view = "verwaltung";
+  ui.render();
+  assert.match(ziele.get("#wrap").innerHTML, /data-action="anmelden"/);
+  assert.ok(!/Bestand neu einlesen/.test(ziele.get("#wrap").innerHTML));
+});
+
+test("Stummgeschaltetes steht in der Kurzlage, und auf der Systemseite lässt es sich aufheben", async () => {
+  const zustand = await echterZustand();
+  zustand.hosts[0].stummBis = "2099-01-01T12:00:00.000Z";
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+  ui.state.view = "kurz"; ui.render();
+  assert.match(ziele.get("#wrap").innerHTML, /stummgeschaltet/);
+  ui.state.detail = { id: zustand.hosts[0].id, tage: 1 };
+  ui.state.view = "system"; ui.render();
+  assert.match(ziele.get("#wrap").innerHTML, /data-minutes="0"/);
+});
+
 /* ============================================================
    Kurzlage
 
@@ -1906,7 +1937,7 @@ links: []
     fs.writeFileSync(path.join(dir, "secrets.json"), JSON.stringify({
       "pmg-01": { user: BENUTZER, password: PASSWORT }
     }));
-    const server = createServer({
+    const server = createServer({ anmeldung: false,
       inventory: path.join(dir, "inventory.yaml"),
       secrets: path.join(dir, "secrets.json"),
       state: path.join(dir, "incidents.json")
@@ -2011,7 +2042,7 @@ tunnels: []
 links: []
 `);
     fs.writeFileSync(path.join(dir, "secrets.json"), JSON.stringify({ "mailcow-01": { apiKey: KEY } }));
-    const server = createServer({
+    const server = createServer({ anmeldung: false,
       inventory: path.join(dir, "inventory.yaml"),
       secrets: path.join(dir, "secrets.json"),
       state: path.join(dir, "incidents.json")
@@ -2404,7 +2435,7 @@ links: []
     fs.writeFileSync(path.join(dir, "secrets.json"), JSON.stringify({
       "unifi-01": { user: UNIFI_USER, password: UNIFI_PASS }
     }));
-    const server = createServer({
+    const server = createServer({ anmeldung: false,
       inventory: path.join(dir, "inventory.yaml"),
       secrets: path.join(dir, "secrets.json"),
       state: path.join(dir, "incidents.json")
@@ -2571,4 +2602,14 @@ test("Ein Auftrag ohne Kommentar gibt sich als solcher zu erkennen", async () =>
   assert.match(html, /backup-0011aabb-ccdd/, "nachschlagen lässt sie sich trotzdem");
   assert.match(html, /Datacenter → Backup/, "und daneben steht, wie man zu einem Namen kommt");
   assert.ok(!/>null</.test(html));
+});
+
+/* Die Antwort des Dienstes kann vor app.js da sein. Dann wird noch während
+   des Ladens gezeichnet — und jede Ansicht muss das vertragen. */
+test("Jede Ansicht übersteht einen Zustand, der schon beim Laden da ist", async () => {
+  const zustand = await echterZustand();
+  for (const v of ["kurz", "lage", "sites", "virt", "compute", "netz", "vpn", "dienste", "mail", "post", "links", "cfg", "verwaltung"]) {
+    const { ziele } = ladeUi({ hash: "#/" + v, zustand });
+    assert.ok(ziele.get("#wrap").innerHTML.length > 50, v);
+  }
 });

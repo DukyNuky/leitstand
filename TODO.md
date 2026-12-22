@@ -22,24 +22,18 @@ eine Sitzung von unter einer Stunde brauchen.
 
 ---
 
-## 1. Die Verwaltung ist ungeschützt
+## 1. Die Verwaltung ist ungeschützt — **erledigt**
 
-**Warum.** Der Dienst hat keine Anmeldung. Wer Port 8080 erreicht, kann den
-Bestand ändern, Systeme löschen und über `POST /api/admin/test` beliebige
-Adressen und Ports vom Leitstand aus anwählen lassen — aus einem Netz heraus,
-das dafür gebaut ist, überall hinzukommen. Zugangsdaten gehen nur maskiert nach
-außen, das ist der einzige Teil, der heute schon stimmt. Bisher trägt das nur
-die Annahme, dass der Port ausschließlich im vertrauten Netz hängt. Das ist eine
-Annahme, keine Maßnahme.
+Schreibende Aufrufe und alles unter `/api/admin/` brauchen eine Anmeldung
+([`server/src/zugang.js`](server/src/zugang.js)): ein Passwort, beim ersten
+Start erzeugt und einmal ins Protokoll geschrieben, Sitzung als Keks. Aufrufe
+von fremden Seiten werden an der Herkunft erkannt und abgewiesen. Hinterlegte
+Zugangsdaten schickt der Verbindungstest nur noch an die gespeicherte Adresse —
+vorher genügten eine bekannte Kennung und eine fremde Adresse, um sich ein
+Token zuschicken zu lassen. Lesende Endpunkte sind mit Absicht offen.
 
-**Wo.** [`server/src/server.js`](server/src/server.js) — alle Endpunkte unter
-`/api/admin/`, dazu `/api/incidents/*/ack` und `/api/hosts/*/silence`.
-
-**Fertig, wenn.** Schreibende Aufrufe brauchen einen Nachweis: als kleinster
-tragfähiger Schritt ein Token aus `secrets.json`, das die Oberfläche beim Laden
-erhält und mitschickt; besser die in der Architektur vorgesehene Anmeldung über
-den vorhandenen OIDC-Anbieter. Lesende Endpunkte dürfen offen bleiben, solange
-das ausdrücklich dasteht. Ein Test weist einen Aufruf ohne Nachweis mit 401 ab.
+**Offen:** Anmeldung über den OIDC-Anbieter, falls es einmal mehrere Benutzer
+mit verschiedenen Rechten geben soll.
 
 ---
 
@@ -284,7 +278,10 @@ gebaut.
       Fragen beantworten. Zugeordnet wird ein Lauf einem Auftrag nur, wenn die
       Aufgabe dessen Kennung trägt; sonst gelten die Läufe des Knotens, und die
       Zeile schreibt „vom Knoten" dazu. Ampel am **letzten** Lauf: fehlgeschlagen
-      rot, `WARNINGS` gelb, nie gelaufen eine Notiz. Damit ist das letzte
+      rot, `WARNINGS` gelb, nie gelaufen eine Notiz. **Berichtigt:** die Aufgabe
+      trägt die Nummer des Gastes, nie die Kennung des Auftrags; bis dahin galt
+      für jeden Auftrag der letzte Lauf des Knotens, und ein Fehlschlag war grün,
+      sobald ein anderer Auftrag glückte. Damit ist das letzte
       Beispiel aus der Ansicht *Speicher & Sicherung* verschwunden.
 
 - [x] **2.13 Kurzlage für unterwegs** — gebaut. Eine Ansicht, die in einem

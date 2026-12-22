@@ -438,14 +438,89 @@ test("Gelaufen, zuletzt erfolgreich und zuletzt fehlgeschlagen stehen nebeneinan
   assert.ok(!/Sicherung/.test(r.note || ""), "ein überstandener Fehlschlag ist keine Störung mehr");
 });
 
-/* Ohne Kennung in der Aufgabe lässt sich ein Lauf keinem Auftrag
-   zuordnen. Dann gelten die Läufe des Knotens — und die Zeile sagt das,
-   statt eine Genauigkeit zu behaupten, die Proxmox nicht hergibt. */
+/* Zwei Aufträge nehmen auf diesem Knoten mehrere Gäste mit; beider Läufe
+   tragen dann keine Kennung. Welcher welcher war, gibt Proxmox nicht her —
+   und die Zeile sagt das, statt eine Genauigkeit zu behaupten. */
 test("Ohne Zuordnung gelten die Läufe des Knotens, und das steht dabei", async () => {
   const r = await collectPve(host("pve-hq-01"), cred);
-  const we = r.backupJobs.find(j => j.id === "backup-9f8e7d6c-4321");
-  assert.equal(we.quelle, "knoten");
-  assert.ok(we.zuletzt);
+  const mo = r.backupJobs.find(j => j.id === "backup-0011aabb-ccdd");
+  assert.equal(mo.quelle, "knoten");
+  assert.equal(mo.laeufe, 1, "nur der Lauf ohne Kennung kommt in Frage");
+});
+
+/* ---------- Zuordnung über die Gastnummer ----------
+   So antwortet Proxmox VE wirklich: die Kennung der Aufgabe ist die Nummer
+   des Gastes, wenn der Lauf auf dem Knoten genau einen mitnimmt. */
+async function mitAuftraegen({ jobs, tasks, gaeste, node = "pve2" }) {
+  const antwort = {
+    "/nodes": [{ node: "pve1", status: "online" }, { node: "pve2", status: "online" }],
+    "/version": { version: "9.1" },
+    "/cluster/resources": gaeste.map(([vmid, n]) => ({ type: "qemu", node: n, vmid, name: `vm-${vmid}`, status: "running" })),
+    "/cluster/status": [], "/cluster/backup": jobs,
+    [`/nodes/${node}/tasks`]: tasks.map(([id, vorStunden, status]) =>
+      ({ type: "vzdump", id, status, endtime: Math.floor(Date.now() / 1000) - vorStunden * 3600 }))
+  };
+  const srv = http.createServer((req, res) => {
+    const d = antwort[new URL(req.url, "http://x").pathname.replace("/api2/json", "")];
+    res.writeHead(d ? 200 : 404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: d ?? null }));
+  });
+  await new Promise(x => srv.listen(0, "127.0.0.1", x));
+  try {
+    return await collectPve({ id: node, name: node, type: "pve", url: `http://127.0.0.1:${srv.address().port}` },
+      { tokenId: "a@pam!b", secret: "c" });
+  } finally { srv.close(); }
+}
+const auftrag = (id, vmid, mehr = {}) => ({ id, vmid, enabled: 1, schedule: "04:30", storage: "pbs", ...mehr });
+
+test("Ein geglückter anderer Auftrag überdeckt einen gescheiterten nicht", async () => {
+  const r = await mitAuftraegen({
+    jobs: [auftrag("ha", "112"), auftrag("safe", "102")],
+    gaeste: [[112, "pve2"], [102, "pve2"]],
+    tasks: [["102", 1, "OK"], ["112", 3, "job errors"], ["112", 27, "OK"]]
+  });
+  const ha = r.backupJobs.find(j => j.id === "ha");
+  assert.equal(ha.quelle, "gast");
+  assert.equal(ha.letzterStatus, "fehler");
+  assert.ok(ha.zuletztOk, "der Lauf von gestern steht daneben");
+  assert.equal(r.backupJobs.find(j => j.id === "safe").letzterStatus, "ok");
+  assert.equal(r.status, "crit");
+  assert.match(r.note, /vm-112/);
+});
+
+test("Ein Auftrag steht nur bei dem Knoten, auf dem sein Gast liegt", async () => {
+  const r = await mitAuftraegen({
+    jobs: [auftrag("hier", "112"), auftrag("dort", "108")],
+    gaeste: [[112, "pve2"], [108, "pve1"]], tasks: [["112", 3, "OK"]]
+  });
+  assert.deepEqual(r.backupJobs.map(j => j.id), ["hier"]);
+});
+
+test("Der einzige Auftrag mit mehreren Gästen bekommt die Läufe ohne Kennung", async () => {
+  const r = await mitAuftraegen({
+    jobs: [auftrag("dmz", "105,107"), auftrag("alle", null, { all: 1, exclude: "105,107", vmid: undefined })],
+    gaeste: [[105, "pve2"], [107, "pve2"], [112, "pve2"]],
+    tasks: [["112", 1, "job errors"], ["", 2, "OK"]]
+  });
+  const dmz = r.backupJobs.find(j => j.id === "dmz");
+  assert.equal(dmz.quelle, "auftrag");
+  assert.equal(dmz.letzterStatus, "ok");
+  assert.equal(r.backupJobs.find(j => j.id === "alle").letzterStatus, "fehler", "„alle außer“ ist hier genau ein Gast");
+});
+
+test("Ein Auftrag, dessen Gast es nicht mehr gibt, gibt sich zu erkennen", async () => {
+  const r = await mitAuftraegen({ jobs: [auftrag("alt", "999")], gaeste: [[112, "pve2"]], tasks: [["112", 1, "OK"]] });
+  assert.equal(r.backupJobs[0].verwaist, true);
+  assert.equal(r.backupJobs[0].zuletzt, null, "fremde Läufe werden ihm nicht angerechnet");
+});
+
+test("Bei voller Aufgabenliste heißt „nicht gefunden“ nicht „nie gelaufen“", async () => {
+  const r = await mitAuftraegen({
+    jobs: [auftrag("selten", "105")], gaeste: [[105, "pve2"], [112, "pve2"]],
+    tasks: Array.from({ length: 100 }, (_, i) => ["112", i + 1, "OK"])
+  });
+  assert.equal(r.backupJobs[0].abgeschnitten, true);
+  assert.ok(!/nie gelaufen/.test(r.note || ""));
 });
 
 test("Ein zuletzt fehlgeschlagener Auftrag dreht die Ampel auf Rot", async () => {

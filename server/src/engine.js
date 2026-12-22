@@ -21,6 +21,8 @@ export class Engine {
     this.tunnels = new Map();
     this.linkChecks = new Map();                  /* url -> Ampel einer Startseiten-Kachel */
     this.incidents = new Map();                   /* fingerprint -> Störung */
+    this.stumm = new Map();                       /* Gegenstand -> bis wann er schweigt */
+    this.anlauf = new Map();                      /* Gegenstand -> Auffälligkeit, die noch keine Störung ist */
     this.seq = 0;
     this.lastRun = null;
     this.running = false;
@@ -55,6 +57,17 @@ export class Engine {
     /* Störungen zu entfernten Systemen schließen */
     for (const [fp, inc] of this.incidents)
       if (inc.host && !this.hosts.has(inc.host) && !this.tunnels.has(inc.host)) this.incidents.delete(fp);
+    for (const h of inv.hosts) if (h.monitor === false) this.#ausgenommen(h.id);
+  }
+
+  /* Wer von der Überwachung ausgenommen wird, nimmt seine offene Störung
+     mit. Sonst stünde sie für immer da: geprüft wird nicht mehr, also
+     schließt sie auch keiner. */
+  #ausgenommen(id) {
+    const st = this.hosts.get(id);
+    if (st) Object.assign(st, { status: "idle", note: "absichtlich unüberwacht", ms: null, fails: 0, wfails: 0, reachable: undefined, checks: [], tls: null, extra: {} });
+    this.anlauf.delete(id);
+    for (const [fp, inc] of this.incidents) if (inc.host === id) this.incidents.delete(fp);
   }
 
   onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -203,7 +216,7 @@ export class Engine {
   async #checkHost(h) {
     const st = this.hosts.get(h.id);
     if (!st) return;
-    if (h.monitor === false) { st.status = "idle"; st.note = "absichtlich unüberwacht"; return; }
+    if (h.monitor === false) { this.#ausgenommen(h.id); return; }
 
     const s = this.inv.settings;
     const results = [];
@@ -470,7 +483,7 @@ export class Engine {
           detail: rollupDetail(site, still, tunnels),
           note: `${still.length} System(e) und ${tunnels.length} Tunnel gleichzeitig still — vermutlich die Anbindung, nicht die Geräte.`,
           rule: "site.unreachable", src: "poll", first: now, last: now, count: 1,
-          ack: false, ackBy: null, silencedUntil: null, affected: betroffen
+          ack: false, ackBy: null, silencedUntil: this.stummBis(site.id), affected: betroffen
         });
       }
       /* Einzelmeldungen als mitbetroffen kennzeichnen */
@@ -487,23 +500,33 @@ export class Engine {
     /* Ein Gegenstand hat immer höchstens eine offene Störung: die zu seinem
        aktuellen Zustand. Wechselt die Ursache (nicht erreichbar -> nur noch
        langsam), wird die alte geschlossen statt liegengelassen. */
+    let abgeloest = false;
     for (const [key, inc] of this.incidents)
-      if (inc.host === subject && key !== fp) this.incidents.delete(key);
+      if (inc.host === subject && key !== fp) { this.incidents.delete(key); abgeloest = true; }
 
     const open = this.incidents.get(fp);
-    if (status === "ok" || status === "idle") { this.incidents.delete(fp); return; }
+    if (status === "ok" || status === "idle") { this.incidents.delete(fp); this.anlauf.delete(subject); return; }
     if (open) {
       open.count++; open.last = now; open.detail = meta.detail;
       if (SEV[status] > SEV[open.sev]) { open.sev = status; open.escalated = now; open.ack = false; }
       open.title = meta.title; open.note = note;
       return;
     }
+    /* Eine einzelne gelbe Runde ist ein Aussetzer, keine Störung: die Ampel
+       zeigt ihn, eine Meldung wird erst aus der Wiederholung. Rot wartet
+       nicht, und eine Störung, die nur ihre Ursache wechselt, auch nicht. */
+    if (status === "warn" && !abgeloest) {
+      const vor = this.anlauf.get(subject);
+      const n = vor?.fp === fp ? vor.n + 1 : 1;
+      if (n < (this.inv.settings.warn_threshold ?? 2)) { this.anlauf.set(subject, { fp, n }); return; }
+    }
+    this.anlauf.delete(subject);
     this.incidents.set(fp, {
       id: `INC-${String(++this.seq).padStart(4, "0")}`,
       fingerprint: fp, sev: status, host: subject, site,
       kind: meta.kind || "host", title: meta.title, detail: meta.detail, note,
       rule: meta.rule, src: "poll", first: now, last: now, count: 1,
-      ack: false, ackBy: null, silencedUntil: null
+      ack: false, ackBy: null, silencedUntil: this.stummBis(subject)
     });
   }
 
@@ -512,11 +535,23 @@ export class Engine {
       if (inc.id === id) { inc.ack = on; inc.ackBy = on ? who : null; this.#saveState(); this.#emit(); return inc; }
     return null;
   }
+  /* Stummschalten hängt am Gegenstand, nicht an der Störung: wer gleich
+     etwas umbaut, schaltet stumm, *bevor* es rot wird — und eine
+     Störung, die sich zwischendurch schließt und neu öffnet, soll die
+     Ruhe nicht beenden. */
   silence(subject, minutes) {
-    const until = new Date(Date.now() + minutes * 60000).toISOString();
+    const until = minutes > 0 ? new Date(Date.now() + minutes * 60000).toISOString() : null;
+    if (until) this.stumm.set(subject, until); else this.stumm.delete(subject);
     for (const inc of this.incidents.values()) if (inc.host === subject) inc.silencedUntil = until;
     this.#saveState(); this.#emit();
     return until;
+  }
+  stummBis(subject) {
+    const bis = this.stumm.get(subject);
+    if (!bis) return null;
+    if (new Date(bis) > new Date()) return bis;
+    this.stumm.delete(subject);
+    return null;
   }
 
   /* ---------- Fortschreibung über Neustarts ---------- */
@@ -525,7 +560,8 @@ export class Engine {
     try {
       fs.writeFileSync(this.statePath, JSON.stringify({
         seq: this.seq,
-        incidents: [...this.incidents.entries()].map(([fp, i]) => [fp, i])
+        incidents: [...this.incidents.entries()].map(([fp, i]) => [fp, i]),
+        stumm: [...this.stumm.entries()]
       }), { mode: 0o640 });
     } catch {}
   }
@@ -534,7 +570,12 @@ export class Engine {
     try {
       const d = JSON.parse(fs.readFileSync(this.statePath, "utf8"));
       this.seq = d.seq || 0;
-      for (const [fp, i] of d.incidents || []) this.incidents.set(fp, i);
+      for (const [fp, i] of d.incidents || []) {
+        this.incidents.set(fp, i);
+        /* Ältere Stände kennen die Ruhe nur an der Störung. */
+        if (i.silencedUntil) this.stumm.set(i.host, i.silencedUntil);
+      }
+      for (const [id, bis] of d.stumm || []) this.stumm.set(id, bis);
     } catch {}
   }
 }

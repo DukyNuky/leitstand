@@ -5,8 +5,14 @@
      GET    /api/version          welche Fassung hier läuft (Commit, Zeitpunkt)
      GET    /api/stream           dasselbe als Server-Sent-Events
      GET    /api/verlauf/:id      Zeitreihe eines Systems — ?tage=7
+     GET    /api/anmeldung        { angemeldet }
+     POST   /api/anmeldung        { passwort } — setzt den Sitzungskeks
+     PUT    /api/anmeldung        { alt, neu } — Passwort ändern
+     DELETE /api/anmeldung        abmelden
+
+   Ab hier nur angemeldet — ebenso jeder andere schreibende Aufruf:
      POST   /api/incidents/:id/ack        { on: true|false }
-     POST   /api/hosts/:id/silence        { minutes: 120 }
+     POST   /api/hosts/:id/silence        { minutes: 120 } — 0 hebt auf
      GET    /api/admin/inventory  Bestand + maskierte Zugangsdaten
      POST   /api/admin/hosts      System anlegen
      PUT    /api/admin/hosts/:id  System ändern
@@ -33,6 +39,7 @@ import { buildState } from "./api.js";
 import { makeCollectors, TESTERS } from "./collectors/index.js";
 import { Verlauf, verdichte, belegteReihen } from "./verlauf.js";
 import { runCheck } from "./probe.js";
+import { Zugang, sitzungAus, keks, fremdeHerkunft, MINDESTLAENGE } from "./zugang.js";
 import { buildInfo } from "./version.js";
 import { diagnoseHost, alsText } from "./diagnose.js";
 import { ticketVergessen, speicherVergessen } from "./collectors/pmg.js";
@@ -110,6 +117,12 @@ export function createServer(opts = {}) {
   let inv = Inv.load(invFile);
   const secrets = new Secrets(secFile);
 
+  /* `anmeldung: false` gibt es nur für den Aufruf aus dem Programm heraus
+     (Tests) — bewusst nicht als Umgebungsvariable: ein Schalter, der den
+     Schutz abstellt, bliebe irgendwann stehen. */
+  const zugang = opts.anmeldung === false ? null
+    : new Zugang(opts.zugang || process.env.LEITSTAND_ZUGANG || beside("zugang.json"));
+
   /* Zeitreihen liegen im selben Volume wie der Bestand, aber in einem
      eigenen Verzeichnis: sie wachsen, sie sind wertlos für eine
      Wiederherstellung, und sie gehören ausdrücklich nicht in das Archiv
@@ -165,6 +178,17 @@ export function createServer(opts = {}) {
   /* ---------- API ---------- */
   async function api(req, res, p, url) {
     const m = req.method;
+    const schreibend = m !== "GET" && m !== "HEAD";
+
+    if (schreibend) {
+      if (fremdeHerkunft(req)) return json(res, 403, { error: "Aufruf von einer fremden Seite abgewiesen." });
+      const hatRumpf = Number(req.headers["content-length"]) > 0 || req.headers["transfer-encoding"];
+      if (hatRumpf && !/^application\/json\b/i.test(req.headers["content-type"] || ""))
+        return json(res, 415, { error: "Erwartet wird application/json." });
+    }
+    if (p === "/api/anmeldung") return anmeldung(req, res, m);
+    if ((schreibend || p.startsWith("/api/admin/")) && zugang && !zugang.gilt(sitzungAus(req)))
+      return json(res, 401, { error: "Dafür ist eine Anmeldung nötig.", anmeldung: true });
 
     if (p === "/api/state" && m === "GET") return json(res, 200, buildState(engine, secrets, bestandInfo()));
 
@@ -234,7 +258,13 @@ export function createServer(opts = {}) {
     }
     if ((mm = p.match(/^\/api\/hosts\/([^/]+)\/silence$/)) && m === "POST") {
       const body = await readJson(req);
-      const until = engine.silence(decodeURIComponent(mm[1]), Number(body.minutes) || 120);
+      const minuten = body.minutes === undefined ? 120 : Number(body.minutes);
+      if (!Number.isFinite(minuten) || minuten < 0 || minuten > 43200)
+        return json(res, 400, { error: "Die Dauer muss zwischen 0 und 43200 Minuten (30 Tage) liegen." });
+      const id = decodeURIComponent(mm[1]);
+      if (![...inv.hosts, ...inv.tunnels, ...inv.sites].some(x => String(x.id) === id))
+        return json(res, 404, { error: `„${id}“ ist nicht angelegt.` });
+      const until = engine.silence(id, minuten);
       return json(res, 200, { ok: true, until });
     }
 
@@ -402,6 +432,35 @@ export function createServer(opts = {}) {
     json(res, 404, { error: "unbekannter Endpunkt" });
   }
 
+  async function anmeldung(req, res, m) {
+    if (!zugang) return json(res, 200, { angemeldet: true });
+    const token = sitzungAus(req);
+    if (m === "GET") return json(res, 200, { angemeldet: zugang.gilt(token) });
+    if (m === "DELETE") {
+      zugang.abmelden(token);
+      res.setHeader("set-cookie", keks(req, null));
+      return json(res, 200, { ok: true });
+    }
+    if (m !== "POST" && m !== "PUT") return json(res, 405, { error: "nicht vorgesehen" });
+
+    const body = await readJson(req);
+    const adresse = req.socket.remoteAddress || "";
+    if (m === "PUT") {
+      if (!zugang.gilt(token)) return json(res, 401, { error: "Dafür ist eine Anmeldung nötig.", anmeldung: true });
+      if (String(body.neu || "").length < MINDESTLAENGE)
+        return json(res, 400, { error: `Das neue Passwort braucht mindestens ${MINDESTLAENGE} Zeichen.` });
+    }
+    const warten = zugang.sperre(adresse);
+    if (warten) return json(res, 429, { error: `Zu viele Fehlversuche — bitte ${warten} s warten.` });
+    let neu = await zugang.anmelden(m === "PUT" ? body.alt : body.passwort, adresse);
+    if (!neu) return json(res, 403, { error: "Das Passwort stimmt nicht." });
+    /* Ein geändertes Passwort beendet alle Sitzungen — auch die eben
+       angelegte. Wer es geändert hat, bekommt gleich eine frische. */
+    if (m === "PUT") { zugang.setzeNeu(String(body.neu)); neu = zugang.neueSitzung(); }
+    res.setHeader("set-cookie", keks(req, neu));
+    return json(res, 200, { ok: true });
+  }
+
   /* Verbindungstest: erst Erreichbarkeit, dann — wenn Zugangsdaten
      dabei sind — die echte API. Gespeichert wird dabei nichts. */
   async function testTarget(body) {
@@ -425,8 +484,15 @@ export function createServer(opts = {}) {
     let apiTest = null;
     const tester = TESTERS[host.type];
     if (tester) {
-      const cred = hasCred(body.credentials) ? body.credentials : secrets.get(body.id);
-      if (cred) apiTest = await tester(host, cred);
+      /* Hinterlegte Zugangsdaten gehen nur an die Adresse, für die sie
+         hinterlegt sind. Sonst genügte eine bekannte Kennung mit fremder
+         Adresse, um sich das Geheimnis zuschicken zu lassen. */
+      const eigene = hasCred(body.credentials);
+      const cred = eigene ? body.credentials : secrets.get(body.id);
+      if (cred && !eigene && !gleichesZiel(host, inv.hosts.find(h => String(h.id) === String(body.id))))
+        apiTest = { ok: false, soft: true, detail: "Typ oder Adresse weichen vom gespeicherten Stand ab — für den Test "
+          + "die Zugangsdaten bitte neu eingeben. Hinterlegte gehen nur an die gespeicherte Adresse." };
+      else if (cred) apiTest = await tester(host, cred);
       else apiTest = { ok: false, detail: "Keine Zugangsdaten angegeben — nur Erreichbarkeit geprüft.", soft: true };
     }
     return {
@@ -434,6 +500,10 @@ export function createServer(opts = {}) {
       summary: !reachable ? "Nicht erreichbar" : apiTest?.ok ? apiTest.detail : reachable ? "Erreichbar" : "—"
     };
   }
+  const gleichesZiel = (a, b) => {
+    const ziel = h => { try { return new URL(h.url).origin; } catch { return h.url || null; } };
+    return !!b && a.type === b.type && (a.ip || null) === (b.ip || null) && ziel(a) === ziel(b);
+  };
   const hasCred = c => c && Object.values(c).some(v => v);
 
   /* Welche Datei zurückgeholt werden darf: die Sicherung neben dem Bestand
@@ -461,6 +531,7 @@ export function createServer(opts = {}) {
 
   server.engine = engine;
   server.secrets = secrets;
+  server.zugang = zugang;
   server.verlauf = verlauf;
   server.getInventory = () => inv;
   server.settings = () => inv.settings;

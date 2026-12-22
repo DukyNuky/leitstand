@@ -836,6 +836,26 @@ test("Eine private Adresse am Anschluss wird als solche gemeldet", async () => {
   } finally { srv.close(); }
 });
 
+/* Auch ein Tunnel trägt ein Gateway, und OPNsense nennt ihn gern zuerst.
+   So stand das Transfernetz eines WireGuard-Tunnels als WAN-Adresse da. */
+test("Ein Tunnel ist kein Anschluss nach außen, auch wenn er zuerst genannt wird", async () => {
+  const v4 = (device, identifier, ip, mehr = {}) => ({ device, identifier, status: "up", addr4: ip, ipv4: [{ ipaddr: ip }], gateways: ["GW"], ...mehr });
+  const lies = async uebersicht => {
+    const { srv, host } = await an({ uebersicht });
+    try { return await collectOpnsense(host, CRED); } finally { srv.close(); }
+  };
+  const a = await lies([v4("wg3", "opt12", "192.168.255.9/30"), v4("pppoe1", "opt6", "198.51.100.44/32")]);
+  assert.equal(a.wan, "198.51.100.44");
+  assert.equal(a.wanIface, "opt6");
+  assert.equal(a.uplinks.length, 2, "auf der Geräteseite stehen weiter beide");
+
+  const b = await lies([v4("vlan0.255", "opt5", "192.168.255.22/29"), v4("wg1", "opt4", "10.0.55.6/30"), v4("vtnet0", "wan", "192.168.1.201/24")]);
+  assert.equal(b.wan, "192.168.1.201", "sind alle privat, entscheidet die Kennung");
+
+  const c = await lies([v4("vtnet0", "wan", "198.51.100.7/22", { addr6: "fe80::1:2/64", ipv6: [{ ipaddr: "fe80::1:2/64" }] })]);
+  assert.equal(c.wan6, null, "eine Adresse, die nur auf der Leitung gilt, ist keine WAN-Adresse");
+});
+
 test("Ohne Schnittstellenübersicht wird keine Adresse erfunden", async () => {
   const { srv, host } = await an({ uebersicht: false });
   try {

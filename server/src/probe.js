@@ -11,6 +11,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileP = promisify(execFile);
+/* Ausgewertet wird der Text von ping — also immer der englische. */
+const PING_ENV = { ...process.env, LC_ALL: "C" };
 
 const fail = (detail, ms = null) => ({ ok: false, ms, detail });
 const pass = (ms, detail, extra) => ({ ok: true, ms, detail, extra });
@@ -401,7 +403,7 @@ export async function icmpCheck({ host, timeout = 4000 }) {
   const t0 = Date.now();
   try {
     const secs = Math.max(1, Math.round(timeout / 1000));
-    const { stdout } = await execFileP("ping", ["-n", "-c", "1", "-W", String(secs), host], { timeout: timeout + 1000 });
+    const { stdout } = await execFileP("ping", ["-n", "-c", "1", "-W", String(secs), host], { timeout: timeout + 1000, env: PING_ENV });
     const m = stdout.match(/time[=<]\s*([\d.]+)\s*ms/i);
     return pass(m ? Math.round(parseFloat(m[1])) : Date.now() - t0, "antwortet");
   } catch (e) {

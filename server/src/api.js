@@ -17,6 +17,9 @@ export function buildState(engine, secrets, bestand = null) {
   const hosts = inv.hosts.map(h => hostView(h, engine.hosts.get(h.id), inv.settings));
   const byId = new Map(hosts.map(h => [h.id, h]));
 
+  /* Stummgeschaltet ist eine Auskunft: wo nichts gemeldet wird, muss das
+     dastehen — sonst sieht es aus wie Ruhe. */
+  const ruhe = v => ({ ...v, stummBis: engine.stummBis(v.id) });
   return {
     meta: {
       live: true,
@@ -53,9 +56,9 @@ export function buildState(engine, secrets, bestand = null) {
       },
       generated: new Date().toISOString()
     },
-    sites: inv.sites.map(s => siteView(s, hosts, inv, engine)),
-    hosts,
-    tunnels: inv.tunnels.map(t => tunnelView(t, engine.tunnels.get(t.id))),
+    sites: inv.sites.map(s => ruhe(siteView(s, hosts, inv, engine))),
+    hosts: hosts.map(ruhe),
+    tunnels: inv.tunnels.map(t => ruhe(tunnelView(t, engine.tunnels.get(t.id)))),
     incidents: incidentViews(engine),
     certs: certViews(hosts, inv.settings),
     links: linkViews(inv, byId, engine),
@@ -523,9 +526,16 @@ function certViews(hosts, settings = {}) {
    gesichert haben. Ein abgeschalteter Auftrag bleibt grau — er ist keine
    Störung, sondern eine Entscheidung. */
 function backupViews(hosts) {
-  const out = [];
+  const out = [], verwaist = new Set();
   for (const h of hosts) {
     for (const j of h.backupJobs || []) {
+      /* Ein Auftrag ohne Gast gehört zu keinem Knoten — jeder Knoten des
+         Verbunds meldet ihn, einmal genügt. */
+      if (j.verwaist) {
+        const k = `${h.cluster || h.id}|${j.id}`;
+        if (verwaist.has(k)) continue;
+        verwaist.add(k);
+      }
       out.push({
         host: h.id, hostName: h.name, node: h.node || null,
         id: j.id, name: j.name, aktiv: j.aktiv,
@@ -534,7 +544,7 @@ function backupViews(hosts) {
         zuletzt: j.zuletzt, letzterStatus: j.letzterStatus,
         zuletztOk: j.zuletztOk, zuletztFehler: j.zuletztFehler,
         laeufe: j.laeufe ?? null,
-        quelle: j.quelle,
+        quelle: j.quelle, verwaist: !!j.verwaist, abgeschnitten: !!j.abgeschnitten,
         status: !j.aktiv ? "idle"
           : j.letzterStatus === "fehler" ? "crit"
           : j.letzterStatus === "warn" ? "warn"

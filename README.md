@@ -83,7 +83,8 @@ Geräte gezogen. Im Volume liegen danach:
 ```
 /data/inventory.yaml       Bestand   (Sicherung als inventory.yaml.bak)
 /data/secrets.json         Zugangsdaten, Rechte 0600
-/data/incidents.json       Störungen und Quittierungen, überlebt Neustarts
+/data/zugang.json          Anmeldung: abgeleitetes Passwort und Sitzungen, Rechte 0600
+/data/incidents.json       Störungen, Quittierungen und Stummschaltungen, überlebt Neustarts
 /data/archiv/              ein Auszug des Bestands je Tag, an dem er sich geändert hat
 /data/verlauf/             Zeitreihen: eine Datei je Tag, eine Zeile je Messpunkt
 ```
@@ -122,6 +123,34 @@ docker exec leitstand ls -la /data                     # und was liegt drin?
 Lieber selbst bauen? **Stacks → Add stack → Repository**, URL des Repositorys,
 Compose-Pfad `docker-compose.yml`, und darin `image:` durch die beiden
 auskommentierten `build:`-Zeilen ersetzen.
+
+### Anmeldung
+
+**Ansehen darf den Stand jeder, der den Dienst erreicht; ändern nur, wer
+angemeldet ist.** Das gilt für alles unter *Verwaltung* und ebenso fürs
+Quittieren, Stummschalten und „Jetzt prüfen". Offen lesbar bleiben damit auch
+Adressen, Systemnamen und Störungen — wer das nicht möchte, stellt einen
+Reverse Proxy mit eigener Anmeldung davor.
+
+Beim ersten Start erzeugt der Dienst ein Passwort und schreibt es genau einmal
+ins Protokoll:
+
+```bash
+docker logs leitstand 2>&1 | grep Passwort
+docker exec leitstand node src/cli.js passwort      # vergessen? erzeugt ein neues
+```
+
+Ändern lässt es sich unter *Verwaltung → Passwort ändern*. Eine Anmeldung gilt
+30 Tage und übersteht Neustarts; ein neues Passwort beendet alle anderen.
+Hinter einem Reverse Proxy muss `Host` oder `X-Forwarded-Host` den Namen aus der
+Adresszeile tragen, sonst werden Änderungen als fremder Aufruf abgewiesen (403).
+
+Skripte melden sich genauso an:
+
+```bash
+curl -c keks -H 'content-type: application/json' -d '{"passwort":"…"}' http://leitstand:8080/api/anmeldung
+curl -b keks -X POST http://leitstand:8080/api/admin/check
+```
 
 ### ICMP im Container
 
