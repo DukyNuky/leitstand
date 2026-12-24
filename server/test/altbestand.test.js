@@ -62,6 +62,7 @@ test("Ein Bestand von vor diesen Funktionen läuft unverändert weiter", async (
     assert.deepEqual([st.hosts.length, st.sites.length, st.tunnels.length, st.links.length], [2, 2, 1, 1]);
     const inc = st.incidents.find(i => i.host === "pve-01");
     assert.deepEqual([inc.id, inc.ack, inc.count], ["INC-0041", true, 8], "die alte Störung läuft weiter, samt Quittierung");
+    assert.deepEqual([st.wartung, st.hosts[0].wartung], [[], null]);
     assert.equal(st.meta.runtime.alarm.an, false);
     assert.equal(st.meta.runtime.alarm.totmann.an, false);
     assert.deepEqual(nachAussen, []);

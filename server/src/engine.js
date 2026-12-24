@@ -7,6 +7,7 @@
 
 import fs from "node:fs";
 import { runCheck } from "./probe.js";
+import { wartungFuer } from "./wartung.js";
 
 const SEV = { ok: 0, info: 1, warn: 2, crit: 3 };
 const worse = (a, b) => (SEV[a] >= SEV[b] ? a : b);
@@ -489,6 +490,13 @@ export class Engine {
       const schwere = still.every(st => st.status === "crit") ? "crit" : "warn";
       const open = this.incidents.get(fp);
       const now = new Date().toISOString();
+      /* In einem angekündigten Fenster wird daraus keine Standortstörung.
+         Dasselbe, wenn nur ein einziges System außerhalb seiner Wartung
+         still ist: das meldet sich dann selbst, mit seinem Namen. */
+      if (!open && (this.wartung("site", site.id) || still.filter(st => !this.wartung("host", st.id)).length < 2)) {
+        this.anlauf.delete(fp);
+        continue;
+      }
       if (open) {
         /* Nach einem Neustart zählen die Systeme ihre Fehlschläge von vorn
            und stehen kurz auf Gelb. Besser geworden ist dadurch nichts. */
@@ -539,6 +547,10 @@ export class Engine {
       open.title = meta.title; open.note = note;
       return;
     }
+    /* Angekündigt: gemessen wird, eine Störung entsteht nicht. Hält es nach
+       dem Fenster an, kommt der nächste Durchlauf hier vorbei. Was vorher
+       schon offen war und nur die Ursache wechselt, bleibt offen. */
+    if (!abgeloest && this.wartung(meta.kind, subject)) { this.anlauf.delete(subject); return; }
     /* Eine einzelne gelbe Runde ist ein Aussetzer, keine Störung: die Ampel
        zeigt ihn, eine Meldung wird erst aus der Wiederholung. Rot wartet
        nicht, und eine Störung, die nur ihre Ursache wechselt, auch nicht. */
@@ -574,7 +586,9 @@ export class Engine {
     return until;
   }
   /* Ob über diesen Gegenstand gerade nicht gemeldet werden soll. */
-  ruht(kind, id) { return !!this.stummBis(id); }
+  ruht(kind, id) { return !!this.stummBis(id) || !!this.wartung(kind, id); }
+  /* Das laufende Wartungsfenster für diesen Gegenstand: { id, name, bis }. */
+  wartung(kind, id) { return wartungFuer(this.inv, kind, id); }
   stummBis(subject) {
     const bis = this.stumm.get(subject);
     if (!bis) return null;

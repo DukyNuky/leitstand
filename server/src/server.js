@@ -21,6 +21,9 @@
      PUT    /api/admin/settings   Schwellwerte
      POST   /api/admin/credentials/:id    Zugangsdaten setzen
      DELETE /api/admin/credentials/:id
+     POST   /api/admin/wartung    Wartungsfenster anlegen (Kennung vergibt der Dienst)
+     PUT    /api/admin/wartung/:id
+     DELETE /api/admin/wartung/:id
      GET    /api/admin/alarm      Benachrichtigung: Einstellungen, Token maskiert
      PUT    /api/admin/alarm      ändern — leeres Token heißt „unverändert", null „entfernen"
      POST   /api/admin/alarm/test Probemeldung mit dem, was im Formular steht — { kanal, … }
@@ -45,6 +48,7 @@ import { runCheck } from "./probe.js";
 import { Zugang, sitzungAus, keks, fremdeHerkunft, MINDESTLAENGE } from "./zugang.js";
 import { buildInfo } from "./version.js";
 import { Alarm, AlarmFehler } from "./alarm.js";
+import { normalizeWartung, ohneZiele, pruefeWartung, zeitraum } from "./wartung.js";
 import { diagnoseHost, alsText } from "./diagnose.js";
 import { ticketVergessen, speicherVergessen } from "./collectors/pmg.js";
 import { speicherVergessen as mailcowVergessen } from "./collectors/mailcow.js";
@@ -380,6 +384,8 @@ export function createServer(opts = {}) {
           if (key === "hosts") {
             next.links = inv.links.map(g => ({ ...g, items: g.items.filter(it => it.host !== id) }));
           }
+          const weg = key === "sites" ? { standorte: [id], systeme: inv.tunnels.filter(t => t.a === id || t.b === id).map(t => t.id) } : { systeme: [id] };
+          next.wartung = ohneZiele(inv.wartung, weg);
           if (key === "sites") {
             const orphan = inv.hosts.filter(h => h.site === id).map(h => h.id);
             if (orphan.length) return json(res, 409, { error: `Standort trägt noch ${orphan.length} System(e): ${orphan.join(", ")}` });
@@ -409,6 +415,27 @@ export function createServer(opts = {}) {
         return json(res, 200, { ok: true, credentials: masked });
       }
       if (m === "DELETE") { secrets.remove(id); vergiss(id); return json(res, 200, { ok: true }); }
+    }
+
+    /* ---- Wartungsfenster ---- */
+    if ((mm = p.match(/^\/api\/admin\/wartung(?:\/([^/]+))?$/)) && schreibend) {
+      const id = mm[1] ? decodeURIComponent(mm[1]) : null;
+      const alt = id && inv.wartung.find(w => w.id === id);
+      if (id ? !alt : m !== "POST") return json(res, 404, { error: "Dieses Wartungsfenster gibt es nicht." });
+      if (id && m === "DELETE") {
+        commit({ ...inv, wartung: inv.wartung.filter(w => w !== alt) });
+        return json(res, 200, { ok: true });
+      }
+      if (m !== (id ? "PUT" : "POST")) return json(res, 405, { error: "Hier nicht vorgesehen." });
+      let n = 1;
+      while (inv.wartung.some(w => w.id === `w${n}`)) n++;
+      const w = normalizeWartung({ ...alt, ...await readJson(req), id: id || `w${n}` });
+      const grund = pruefeWartung(w, inv, Inv.TYPES);
+      if (grund) return json(res, 400, { error: grund });
+      const zeit = zeitraum(w);
+      if (!zeit.laeuft && !zeit.naechstes) return json(res, 400, { error: "Dieses Fenster liegt schon ganz in der Vergangenheit." });
+      commit({ ...inv, wartung: alt ? inv.wartung.map(x => (x === alt ? w : x)) : [...inv.wartung, w] });
+      return json(res, alt ? 200 : 201, { ok: true, item: w });
     }
 
     /* ---- Benachrichtigung ---- */

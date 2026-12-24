@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
+import { normalizeWartung } from "./wartung.js";
 
 export const DEFAULTS = {
   interval: 15, timeout: 4, history: 120, fail_threshold: 3,
@@ -168,8 +169,12 @@ export function normalize(doc) {
     group: g.group,
     items: (g.items || []).map(i => normalizeLink(i))
   }));
+  const wartung = (Array.isArray(doc.wartung) ? doc.wartung : []).map(normalizeWartung);
+  /* Von Hand kopiert und die Kennung vergessen: beide bleiben, jedes für
+     sich bearbeitbar. */
+  wartung.forEach((w, i) => { while (wartung.slice(0, i).some(x => x.id === w.id)) w.id += "-2"; });
   validate({ settings, sites, hosts, tunnels, links });
-  return { settings, sites, hosts, tunnels, links };
+  return { settings, sites, hosts, tunnels, links, wartung };
 }
 
 /* ---------- Schwellwerte je System ----------
@@ -426,7 +431,9 @@ export function save(file, inv) {
     sites: inv.sites,
     hosts: inv.hosts.map(stripDerived),
     tunnels: inv.tunnels.map(normalizeTunnel),
-    links: inv.links
+    links: inv.links,
+    /* Nur, wenn es welche gibt — eine leere Überschrift erklärt nichts. */
+    ...(inv.wartung?.length ? { wartung: inv.wartung } : {})
   };
   const text = HEADER + YAML.stringify(out, { lineWidth: 0, defaultStringType: "PLAIN", singleQuote: false });
   if (fs.existsSync(file)) fs.copyFileSync(file, file + ".bak");

@@ -19,7 +19,7 @@
    ============================================================ */
 let SITES = [], HOSTS = [], TUNNELS = [], INCIDENTS = [], CERTS = [],
     LINKGROUPS = [], INTEGRATIONS = [], HAPROXY = [], PEERS = [],
-    BACKUPS = [], MAILS = [], MAILRULES = [];
+    BACKUPS = [], MAILS = [], MAILRULES = [], WARTUNG = [];
 
 /* ============================================================
    Hilfsmittel
@@ -237,6 +237,10 @@ function sumKnown(list, key) {
 }
 /* Schwellwerte kommen aus dem laufenden Dienst, nicht aus dieser Datei —
    sonst zeigt die Oberfläche etwas anderes an, als gemessen wird. */
+/* Angekündigte Unruhe steht dort, wo die Ampel steht: ein rotes System in
+   Wartung ist etwas anderes als ein rotes System. */
+const wartungChip = o => (o && o.wartung
+  ? ` <span class="chip chip--info" title="${esc(o.wartung.name)} — es entstehen keine neuen Störungen">Wartung bis ${esc(fmtWhen(o.wartung.bis))}</span>` : "");
 const thr = key => (state.settings || {})[key];
 
 function visibleHosts() {
@@ -445,7 +449,7 @@ function viewKurz() {
             <span class="kurz-titel">${esc(i.title)}</span>
             <span class="kurz-sub">${esc(i.host || siteName(i.site) || "—")}${
               i.ageMin != null ? " · seit " + esc(ago(i.ageMin)).replace(/^vor /, "") : ""}${
-              i.ack ? " · quittiert" : ""}</span>
+              i.ack ? " · quittiert" : ""}${i.wartungBis ? " · in Wartung" : ""}</span>
           </span></button>`).join("")}
       </div>
     </div>` : ""}
@@ -497,6 +501,10 @@ function kurzBefund() {
     satz: `${warn[0].title}.${nachsatz}` };
 
   const tun = state.tunnels.filter(t => inSite({ site: t.a }) || inSite({ site: t.b }));
+  /* „Passt alles" gilt nicht für das, worüber gerade nichts gemeldet wird. */
+  const still = [...ueberwacht, ...tun].filter(g => g.wartung && isProblem(g.status)).length;
+  if (still) return { ton: "ok", wort: "Wartung läuft",
+    satz: `${still} ${still === 1 ? "Gegenstand ist" : "Gegenstände sind"} auffällig und angekündigt, sonst nichts — geprüft ${letzterLauf()}.` };
   return { ton: "ok", wort: "Passt alles",
     satz: `${ueberwacht.length} ${ueberwacht.length === 1 ? "System" : "Systeme"}`
       + (tun.length ? `, ${tun.length} ${tun.length === 1 ? "Tunnel" : "Tunnel"}` : "")
@@ -549,6 +557,14 @@ function kurzLuecken() {
   const stumm = [...state.hosts, ...state.tunnels, ...SITES].filter(g => g.stummBis);
   if (stumm.length) out.push({ ton: "warn", text: `<b>${stumm.length}</b> stummgeschaltet — Störungen erscheinen dort
     nicht: ${stumm.map(g => `${esc(g.name || g.id)} bis ${esc(fmtWhen(g.stummBis))}`).join(", ")}.` });
+  /* Nach Fenstern, nicht nach Systemen: ein Standort in Wartung ist ein
+     Satz und keine Aufzählung. */
+  const wartet = WARTUNG.filter(w => w.bis && !w.fehler);
+  if (wartet.length) out.push({ ton: "idle", text: `In Wartung, neue Störungen entstehen dort nicht: ${wartet.map(w =>
+    `<b>${esc(w.name)}</b> (${esc(wartungZiele(w))}) bis ${esc(fmtWhen(w.bis))}`).join(", ")}.` });
+  const krumm = WARTUNG.filter(w => w.fehler);
+  if (krumm.length) out.push({ ton: "warn", text: `Wartungsfenster mit Fehler: ${krumm.map(w =>
+    `<b>${esc(w.name)}</b> — ${esc(w.fehler)}`).join(" ")}` });
   if (icmp && icmp.configured && icmp.working === false)
     out.push({ ton: "warn", text: `ICMP wird übersprungen (${esc(icmp.note || "")}) — geprüft wird nur, was einen
       offenen Port hat.` });
@@ -569,7 +585,8 @@ function incidentRows(list) {
   if (!list.length) return `<tr><td colspan="6"><div class="empty">Keine offenen Meldungen für diese Auswahl.</div></td></tr>`;
   return list.map(i => `<tr data-sev="${i.sev}" data-ack="${i.ack}" data-action="inspect" data-kind="incident" data-id="${i.id}">
     <td class="sev">${dot(i.sev)}</td>
-    <td><div>${esc(i.title)}</div><div class="t-sub mono">${esc(i.id)} · ${esc(i.rule)}</div></td>
+    <td><div>${esc(i.title)}</div><div class="t-sub mono">${esc(i.id)} · ${esc(i.rule)}${
+      i.wartungBis ? ` · in Wartung bis ${esc(fmtWhen(i.wartungBis))}` : ""}</div></td>
     <td class="mono">${esc(i.host)}</td>
     <td>${chip("plain", siteShort(i.site))}</td>
     <td class="mono faint">${esc(SRC_LABEL[i.src])}</td>
@@ -772,7 +789,7 @@ function siteCard(s) {
     <div class="card-head">
       <span style="padding-top:4px">${dot(st)}</span>
       <div style="min-width:0">
-        <div class="card-title">${esc(s.name)}</div>
+        <div class="card-title">${esc(s.name)}${wartungChip(s)}</div>
         <div class="card-meta">${esc(untertitel || s.id)}</div>
       </div>
       <div class="spacer"></div><span class="chip chip--plain" title="${esc(kuerzelTitel(s))}">${esc(kuerzel(s))}</span>
@@ -898,7 +915,7 @@ function viewSites() {
     return `<div class="panel">
       <div class="panel-head">
         ${dot(s.down ? "crit" : hosts.some(h => isProblem(h.status)) ? "warn" : "ok")}
-        <h3>${esc(s.name)}</h3><span class="hint">${esc(s.place)}</span>
+        <h3>${esc(s.name)}</h3><span class="hint">${esc(s.place)}</span>${wartungChip(s)}
         <div class="spacer"></div>
         <span class="mono faint" style="font-size:11.5px">${esc(s.isp)} · WAN ${wanKurz(s)} · IPv6 ${esc(s.wan6Ist || s.wan6)}</span>
       </div>
@@ -906,7 +923,7 @@ function viewSites() {
         <table class="t"><thead><tr><th style="width:34px"></th><th>System</th><th>Typ</th><th>Adresse</th><th>Version</th><th>Auslastung</th><th class="right">Antwortzeit</th></tr></thead><tbody>
         ${hosts.length ? hosts.map(h => `<tr data-sev="${h.status}" data-action="inspect" data-kind="host" data-id="${h.id}">
           <td class="sev">${dot(h.status)}</td>
-          <td><div class="mono">${esc(h.name)}</div><div class="t-sub">${esc(h.role)}</div></td>
+          <td><div class="mono">${esc(h.name)}${wartungChip(h)}</div><div class="t-sub">${esc(h.role)}</div></td>
           <td>${chip("plain", TYPE_LABEL[h.type] || h.type)}</td>
           <td class="mono faint">${esc(nz(h.ip))}</td>
           <td class="mono">${esc(nz(h.version))}</td>
@@ -1724,7 +1741,7 @@ function viewVpn() {
         <table class="t"><thead><tr><th style="width:34px"></th><th>Strecke</th><th>Interface</th><th>Gegenstelle</th><th>Zuletzt erreicht</th><th>Handshake</th><th>RX / TX</th><th class="right">Latenz</th></tr></thead><tbody>
         ${tun.length ? tun.map(t => `<tr data-sev="${t.status}" data-action="inspect" data-kind="tunnel" data-id="${t.id}">
           <td class="sev">${dot(t.status)}</td>
-          <td><div>${esc(siteName(t.a))} <span class="faint">↔</span> ${esc(siteName(t.b))}</div><div class="t-sub mono">${esc(t.net || "—")}</div></td>
+          <td><div>${esc(siteName(t.a))} <span class="faint">↔</span> ${esc(siteName(t.b))}${wartungChip(t)}</div><div class="t-sub mono">${esc(t.net || "—")}</div></td>
           <td class="mono faint">${esc(t.iface || "—")}</td>
           <td class="mono faint">${gegenstelle(t)}</td>
           <td class="mono">${esc(fmtWhen(t.lastSeen) || "—")}</td>
@@ -2857,7 +2874,7 @@ function alarmZeilen() {
   return out;
 }
 const minutenText = m => (m % 1440 === 0 ? `${m / 1440} ${m === 1440 ? "Tag" : "Tagen"}`
-  : m % 60 === 0 ? `${m / 60} ${m === 60 ? "Stunde" : "Stunden"}` : `${m} Minuten`);
+  : m % 60 === 0 ? `${m / 60} ${m === 60 ? "Stunde" : "Stunden"}` : `${m} ${m === 1 ? "Minute" : "Minuten"}`);
 
 /* Ein Wecker, der nicht mehr klingelt, gehört quer über jede Ansicht:
    wer sich auf das Telefon verlässt, schaut sonst nicht nach. */
@@ -3173,7 +3190,7 @@ function viewSystem() {
       <button class="btn btn--ghost btn--sm" data-action="zurueck" title="Zurück">←</button>
       ${dot(g.status)}
       <h3>${esc(titel)}</h3>
-      <span class="hint">${esc(kicker)} · ${esc(siteName(g.site || g.a))}</span>
+      <span class="hint">${esc(kicker)} · ${esc(siteName(g.site || g.a))}</span>${wartungChip(g)}
       <div class="spacer"></div>
       ${h && h.url ? `<a class="btn btn--sm" href="${esc(h.url)}" target="_blank" rel="noopener">${ICON.ext} Oberfläche</a>` : ""}
       ${h ? `<button class="btn btn--sm" data-action="diagnose" data-id="${esc(h.id)}">Diagnose</button>` : ""}
@@ -3924,6 +3941,7 @@ function viewCfg() {
           <li>Standort-Bündelung statt Meldungsflut</li>
           <li>Firewall, AdGuard, Portainer, Mailcow und UniFi über die jeweilige API</li>
           <li>Zeitreihen auf der Platte, je System über 24 Stunden, 7 und 30 Tage</li>
+          <li>Wartungsfenster, einmalig und wiederkehrend, für System, Typ oder Standort</li>
           <li>Benachrichtigung über ntfy und ein Totmannschalter — beides ab Werk aus</li>
           <li>Verwaltung: Systeme, Standorte, Tunnel, Startseite, Schwellwerte</li>
         </ul>
@@ -3934,7 +3952,6 @@ function viewCfg() {
           <li>Alarm-Postfach mit Regelwerk (smartd, vzdump, ACME, Herstellergeräte)</li>
           <li>HAProxy-Backends der Firewall</li>
           <li>TrueNAS und Home Assistant über die jeweilige API</li>
-          <li>Wartungsfenster</li>
         </ul>
       </div>
     </div></div>
@@ -4077,6 +4094,7 @@ function inspectorContent(kind, id) {
           <dt>Gemessen auf</dt><dd class="mono">${t.probe ? esc(t.probe) : '<span class="faint">— keine Gegenstelle eingetragen</span>'}</dd>
           <dt>Latenz</dt><dd class="mono">${esc(nz(t.rtt, " ms"))}</dd>
           <dt>Zuletzt erreicht</dt><dd>${esc(fmtWhen(t.lastSeen) || "nie")}</dd>
+          ${t.wartung ? `<dt>Wartung</dt><dd>${esc(t.wartung.name)}${wartungChip(t)}</dd>` : ""}
         </dl></div>
         ${tunnelPruefungen(t)}
         ${tunnelPeerBlock(t)}
@@ -4110,6 +4128,7 @@ function inspectorContent(kind, id) {
             s.wan6Ist && s.wan6 && s.wan6 !== "—" && s.wan6 !== s.wan6Ist
               ? ` <span class="faint" style="color:var(--warn)">eingetragen steht ${esc(s.wan6)}</span>` : ""}</dd>
           <dt>Rolle</dt><dd>${s.primary ? "Hauptstandort" : "Außenstandort"}</dd>
+          ${s.wartung ? `<dt>Wartung</dt><dd>${esc(s.wartung.name)}${wartungChip(s)}</dd>` : ""}
         </dl></div>
         <div><div class="sec-title">Systeme (${hosts.length})</div>
           ${hosts.length ? hosts.map(h => `<div class="row" style="gap:8px;padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer" data-action="inspect" data-kind="host" data-id="${esc(h.id)}">
@@ -4791,6 +4810,15 @@ document.addEventListener("click", ev => {
       f.data.pruef = [...liste];
       zeichneFormular(); break;
     }
+    /* Dasselbe für eine beliebige Auswahlliste im Formular. */
+    case "form-menge": {
+      const f = state.form; if (!f) break;
+      collectForm();
+      const menge = new Set(f.data[el.dataset.feld] || []);
+      if (!menge.delete(el.dataset.id)) menge.add(el.dataset.id);
+      f.data[el.dataset.feld] = [...menge];
+      zeichneFormular(); break;
+    }
     case "form-set": {
       const f = state.form; if (!f) break;
       collectForm();
@@ -4865,7 +4893,7 @@ function applyLive(st) {
   SITES = st.sites || []; HOSTS = st.hosts || []; TUNNELS = st.tunnels || []; INCIDENTS = st.incidents || [];
   LINKGROUPS = st.links || []; CERTS = st.certs || []; INTEGRATIONS = st.integrations || [];
   HAPROXY = st.haproxy || []; PEERS = st.peers || []; BACKUPS = st.backups || [];
-  MAILS = st.mails || []; MAILRULES = st.mailrules || [];
+  MAILS = st.mails || []; MAILRULES = st.mailrules || []; WARTUNG = st.wartung || [];
 
   state.hosts = HOSTS;
   state.tunnels = TUNNELS;
@@ -5004,6 +5032,7 @@ async function loadAdmin() {
 
 function openForm(kind, mode, id) {
   let data = {};
+  if (kind === "wartung") return wartungForm(id);
   if (mode === "edit") {
     if (kind === "hosts") {
       const h = byId(state.hosts, id);
@@ -5161,6 +5190,7 @@ async function formSave() {
   collectForm();
   const f = state.form;
   if (f.kind === "alarm") return alarmSpeichern();
+  if (f.kind === "wartung") return wartungSpeichern();
   if (!f.data.id) { f.error = "Kennung fehlt."; zeichneFormular(); return; }
   if (f.kind === "hosts" && f.data.checksEigen
       && !(f.data.pruef || []).length && !portListe(f.data.pruefPorts).length && !(f.data.pruefRest || []).length) {
@@ -5293,6 +5323,11 @@ async function saveLinks() {
 
 async function adminDelete(kind, id) {
   if (!requireLive()) return;
+  if (kind === "wartung") {
+    const w = byId(WARTUNG, id);
+    if (!w || !window.confirm(`Wartungsfenster „${w.name}" wirklich entfernen?`)) return;
+    return adminCall("DELETE", `/api/admin/wartung/${encodeURIComponent(id)}`, null, `${w.name} ist raus.`);
+  }
   const wort = kind === "hosts" ? "System" : kind === "sites" ? "Standort" : "Tunnel";
   /* Was mit hängt, gehört in die Frage — nicht in die Fehlermeldung danach. */
   const anhang = kind === "sites"
@@ -5312,6 +5347,91 @@ async function adminDelete(kind, id) {
     await loadAdmin();
     toast("Entfernt", `${wort} ${id} ist raus.`, "ok");
   } catch (e) { toast("Nicht entfernt", e.message, "crit"); }
+}
+
+/* ---------- Wartungsfenster ---------- */
+const WOCHENTAGE = [["mo", "Mo"], ["di", "Di"], ["mi", "Mi"], ["do", "Do"], ["fr", "Fr"], ["sa", "Sa"], ["so", "So"]];
+
+function wartungZiele(w) {
+  return [...w.standorte.map(id => `Standort ${siteName(id)}`), ...w.typen.map(t => `alle ${typeLabel(t)}`), ...w.systeme].join(", ");
+}
+function wartungForm(id) {
+  const w = id ? byId(WARTUNG, id) : null;
+  if (id && !w) return;
+  state.form = { open: true, kind: "wartung", mode: w ? "edit" : "new", test: null, error: null, busy: false, cred: {},
+    data: w ? { ...w, art: w.datum ? "einmal" : "woche", tage: w.tage || [] }
+      : { name: "", art: "woche", tage: ["so"], datum: "", zeit: "03:00", dauer: 120, systeme: [], standorte: [], typen: [] } };
+  render();
+}
+function wartungFelder(d, inp, sel) {
+  const wahl = (feld, liste) => `<div class="row row-wrap" style="gap:6px">${liste.map(([id, label]) => {
+    const an = (d[feld] || []).includes(id);
+    return `<button class="btn btn--sm" type="button" data-action="form-menge" data-feld="${feld}" data-id="${esc(id)}"
+      aria-current="${an}">${an ? "✓ " : ""}${esc(label)}</button>`;
+  }).join("")}</div>`;
+  /* Was gewählt ist und nicht mehr existiert, bleibt sichtbar und abwählbar —
+     sonst ließe sich das Fenster nie wieder speichern. */
+  const mit = (feld, liste) => [...liste, ...(d[feld] || []).filter(x => !liste.some(l => l[0] === x)).map(x => [x, `${x} (nicht angelegt)`])];
+  const typen = [...new Set(state.hosts.map(h => h.type))].map(t => [t, typeLabel(t)]);
+  return `
+    <div class="admin-grid">
+      ${inp("name", "Name", "erscheint an der Ampel, solange das Fenster läuft", { ph: "Updates Proxmox" })}
+      ${sel("art", "Wann", [["woche", "Wiederkehrend"], ["einmal", "Einmalig"]])}
+      ${d.art === "einmal" ? inp("datum", "Datum", "JJJJ-MM-TT", { ph: "2026-12-27" }) : ""}
+      ${inp("zeit", "Beginn", `Uhrzeit des Dienstes${state.runtime?.tz ? ` (${state.runtime.tz})` : ""}, auch über Mitternacht`, { ph: "03:00" })}
+      ${inp("dauer", "Dauer", "Minuten — großzügig, danach zählt wieder alles", { ph: "120" })}
+    </div>
+    ${d.art === "einmal" ? "" : `<div><div class="sec-title">Tage</div>${wahl("tage", WOCHENTAGE)}
+      <p class="admin-hint" style="margin:6px 0 0">Der Tag, an dem es anfängt. Keiner gewählt heißt täglich.</p></div>`}
+    <div><div class="sec-title">Standorte</div>${wahl("standorte", mit("standorte", SITES.map(s => [s.id, s.name])))}
+      <p class="admin-hint" style="margin:6px 0 0">Nimmt alle Systeme dort mit und jeden Tunnel, der dort endet.</p></div>
+    ${typen.length ? `<div><div class="sec-title">Alle Systeme eines Typs</div>${wahl("typen", mit("typen", typen))}</div>` : ""}
+    <div><div class="sec-title">Einzelne Systeme und Tunnel</div>${wahl("systeme", mit("systeme",
+      [...state.hosts.map(h => [h.id, h.name]), ...state.tunnels.map(t => [t.id, t.id])])) || ""}</div>`;
+}
+async function wartungSpeichern() {
+  const f = state.form, d = f.data;
+  if (d.art === "einmal" && !String(d.datum || "").trim()) { f.error = "Das Datum fehlt."; zeichneFormular(); return; }
+  if (!LIVE()) { f.error = "Kein Dienst erreichbar — nichts gespeichert."; zeichneFormular(); return; }
+  f.busy = true; f.error = null; zeichneFormular();
+  const einmal = d.art === "einmal";
+  const body = { name: d.name || "", zeit: String(d.zeit || "").trim(), dauer: Number(d.dauer), datum: einmal ? String(d.datum).trim() : null,
+    tage: einmal ? [] : d.tage, systeme: d.systeme, standorte: d.standorte, typen: d.typen };
+  try {
+    await window.LEITSTAND.call(f.mode === "edit" ? "PUT" : "POST", "/api/admin/wartung" + (f.mode === "edit" ? `/${encodeURIComponent(d.id)}` : ""), body);
+    toast("Gespeichert", "Im Fenster entstehen keine neuen Störungen.", "ok");
+    state.form = null;
+  } catch (e) { f.error = e.message; f.busy = false; }
+  zeichneFormular();
+}
+function adminWartung() {
+  /* „So 27.12. 03:00" — ohne den Wochentag muss man nachrechnen. */
+  const wann = iso => { const x = new Date(iso); return `${x.toLocaleDateString("de-DE", { weekday: "short" })} ${x.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} ${
+    x.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`; };
+  const stand = w => (w.bis ? chip("info", `läuft bis ${fmtWhen(w.bis)}`)
+    : w.naechstes ? `<span class="mono">${esc(wann(w.naechstes))}</span>` : w.fehler ? "" : '<span class="faint">vorbei</span>')
+    + (w.fehler ? `<div style="color:var(--warn);font-size:12px;white-space:normal">${esc(w.fehler)}</div>` : "");
+  return `<div class="panel">
+    <div class="panel-head"><h3>Wartungsfenster</h3><span class="hint">${WARTUNG.length} angelegt</span></div>
+    <div class="panel-body panel-body--flush tablewrap">
+      <table class="t"><thead><tr><th style="width:34px"></th><th>Name</th><th>Wann</th><th>Dauer</th><th>Gilt für</th><th>Nächstes</th><th class="right"></th></tr></thead><tbody>
+      ${WARTUNG.length ? WARTUNG.map(w => { const ton = w.fehler ? "warn" : w.bis ? "info" : "idle"; return `<tr data-sev="${ton}">
+        <td class="sev">${dot(ton)}</td>
+        <td>${esc(w.name)}</td>
+        <td>${esc(w.wann)}</td>
+        <td class="mono">${w.dauer == null ? "—" : w.dauer % 60 ? `${w.dauer} min` : `${w.dauer / 60} h`}</td>
+        <td style="white-space:normal">${esc(wartungZiele(w) || "—")}</td>
+        <td>${stand(w)}</td>
+        <td class="right">
+          <button class="btn btn--sm" data-action="admin-edit" data-kind="wartung" data-id="${esc(w.id)}">Bearbeiten</button>
+          <button class="btn btn--sm" data-action="admin-delete" data-kind="wartung" data-id="${esc(w.id)}">Löschen</button>
+        </td></tr>`; }).join("")
+        : `<tr><td colspan="7"><div class="empty">Noch kein Fenster angelegt — oben rechts „+ Wartungsfenster".</div></td></tr>`}
+      </tbody></table>
+    </div>
+    <div class="panel-note">Im Fenster wird weiter gemessen und angezeigt, es entsteht nur keine <b>neue</b> Störung, und es
+      wird nicht benachrichtigt. Was vorher offen war, bleibt offen. Hält etwas nach dem Ende an, wird es mit dem nächsten
+      Durchlauf gemeldet. Für einen Umbau aus dem Stand genügt „2 h stumm" am System.</div></div>`;
 }
 
 /* ---------- Benachrichtigung ---------- */
@@ -5754,9 +5874,9 @@ npm start        # danach http://localhost:8080</pre>
   </div></div>`;
 
   const tabs = [["hosts", "Systeme"], ["sites", "Standorte"], ["tunnels", "Tunnel"], ["links", "Startseite"],
-    ["settings", "Schwellwerte"], ["alarm", "Benachrichtigung"], ["staende", "Sicherung"]];
+    ["settings", "Schwellwerte"], ["wartung", "Wartung"], ["alarm", "Benachrichtigung"], ["staende", "Sicherung"]];
   const tab = state.adminTab || "hosts";
-  const neuWort = { hosts: "System", sites: "Standort", tunnels: "Tunnel" }[tab];
+  const neuWort = { hosts: "System", sites: "Standort", tunnels: "Tunnel", wartung: "Wartungsfenster" }[tab];
   const head = `<div class="row row-wrap">
     <div class="seg">${tabs.map(([id, l]) => `<button data-action="admintab" data-tab="${id}" aria-pressed="${tab === id}">${esc(l)}</button>`).join("")}</div>
     <div class="spacer"></div>
@@ -5771,6 +5891,7 @@ npm start        # danach http://localhost:8080</pre>
   const body = tab === "settings" ? adminSettings()
     : tab === "staende" ? adminStaende()
     : tab === "alarm" ? adminAlarm()
+    : tab === "wartung" ? adminWartung()
     : tab === "sites" ? adminSites()
     : tab === "tunnels" ? adminTunnels()
     : tab === "links" ? adminLinks()
@@ -6414,6 +6535,7 @@ function schwellenFelder(inp, d) {
    überhaupt ändern kann: Rumpf und Fuß (siehe `zeichneFormular`). */
 function formTitel(f) {
   if (f.kind === "alarm") return "Benachrichtigung";
+  if (f.kind === "wartung") return f.mode === "new" ? "Wartungsfenster anlegen" : `${esc(f.data.name)} bearbeiten`;
   return f.mode === "new"
     ? (f.kind === "hosts" ? "System anlegen" : f.kind === "sites" ? "Standort anlegen" : "Tunnel anlegen")
     : `${esc(f.data.id)} bearbeiten`;
@@ -6522,6 +6644,7 @@ function formRumpf(f) {
     <p class="admin-hint" style="margin:0">Eines von beidem muss es sein. Am besten beides: die Messung <b>durch</b> den
       Tunnel sagt, ob gerade etwas hindurchkommt; der Handshake sagt, wann die Strecke zuletzt stand.</p>`;
   } else if (f.kind === "alarm") body = alarmFelder(f, inp, sel);
+  else if (f.kind === "wartung") body = wartungFelder(d, inp, sel);
 
   const t = f.test;
   return `${f.error ? `<div class="row" style="gap:8px;align-items:flex-start;color:var(--crit)">${dot("crit")}<span style="font-size:13px;white-space:pre-line">${esc(f.error)}</span></div>` : ""}

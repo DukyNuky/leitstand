@@ -360,14 +360,16 @@ dieser Nachricht eine Regel zu machen.
 
 ---
 
-## 6. Wartungsfenster
+## 6. Wartungsfenster — **erledigt**
 
-**Warum.** Ein geplanter Neustart darf keine Störung erzeugen; sonst gewöhnt man
-sich daran, Meldungen wegzuklicken, und genau dann geht die echte unter.
+[`server/src/wartung.js`](server/src/wartung.js), gepflegt unter *Verwaltung →
+Wartung*, abgelegt als `wartung:` im Bestand. Einmalig oder wöchentlich, für
+Systeme, Tunnel, Standorte (samt ihren Tunneln) oder alle Systeme eines Typs. Im
+Fenster wird weiter gemessen; es entsteht nur keine neue Störung, und niemand
+wird geweckt. Umstellung der Uhr und Fenster über Mitternacht sind geprüft.
 
-**Wo.** [`server/src/engine.js`](server/src/engine.js) neben `silence`, das die
-halbe Arbeit schon tut — es fehlen Wiederholung (jeden Sonntag 03:00) und die
-Zuordnung zu Standort oder Systemgruppe statt zu einem einzelnen Gerät.
+**Offen:** frei benannte Gruppen. „Mehrere Ziele in einem Fenster" und „alle eines
+Typs" decken ab, was bisher gebraucht wurde.
 
 ---
 

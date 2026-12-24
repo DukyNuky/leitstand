@@ -7,6 +7,7 @@
 
 import { TYPES, schwellenFuer } from "./inventory.js";
 import { frischerPeer } from "./engine.js";
+import { wartungViews } from "./wartung.js";
 import { buildInfo } from "./version.js";
 
 const uiStatus = s => (s === "unknown" ? "idle" : s);
@@ -18,8 +19,8 @@ export function buildState(engine, secrets, bestand = null) {
   const byId = new Map(hosts.map(h => [h.id, h]));
 
   /* Stummgeschaltet ist eine Auskunft: wo nichts gemeldet wird, muss das
-     dastehen — sonst sieht es aus wie Ruhe. */
-  const ruhe = v => ({ ...v, stummBis: engine.stummBis(v.id) });
+     dastehen — sonst sieht es aus wie Ruhe. Dasselbe gilt für die Wartung. */
+  const ruhe = art => v => ({ ...v, stummBis: engine.stummBis(v.id), wartung: engine.wartung(art, v.id) });
   return {
     meta: {
       live: true,
@@ -59,10 +60,11 @@ export function buildState(engine, secrets, bestand = null) {
       },
       generated: new Date().toISOString()
     },
-    sites: inv.sites.map(s => ruhe(siteView(s, hosts, inv, engine))),
-    hosts: hosts.map(ruhe),
-    tunnels: inv.tunnels.map(t => ruhe(tunnelView(t, engine.tunnels.get(t.id)))),
+    sites: inv.sites.map(s => ruhe("site")(siteView(s, hosts, inv, engine))),
+    hosts: hosts.map(ruhe("host")),
+    tunnels: inv.tunnels.map(t => ruhe("tunnel")(tunnelView(t, engine.tunnels.get(t.id)))),
     incidents: incidentViews(engine),
+    wartung: wartungViews(inv, TYPES),
     certs: certViews(hosts, inv.settings),
     links: linkViews(inv, byId, engine),
     integrations: integrationViews(inv, secrets, engine),
@@ -499,6 +501,7 @@ function incidentViews(engine) {
       first: fmtTime(i.first), ageMin: Math.round((now - new Date(i.first)) / 60000),
       count: i.count, ack: !!i.ack, kind: i.kind,
       affected: i.affected || null,
+      wartungBis: engine.wartung(i.kind, i.host)?.bis || null,
       rollup: mitbetroffen.get(i.fingerprint) || 0
     }))
     .sort((a, b) => sevRank(a.sev) - sevRank(b.sev) || a.ageMin - b.ageMin);

@@ -2773,3 +2773,68 @@ test("Ein gescheiterter Abruf in der Verwaltung bleibt stehen, statt sich zu wie
     assert.match(ziele.get("#wrap").innerHTML, /nicht lesbar: kaputt/, tab);
   }
 });
+
+/* ============================================================
+   Wartungsfenster
+   ============================================================ */
+
+const FENSTER = { id: "w1", name: "Updates <b>", tage: ["so"], zeit: "03:00", dauer: 90, systeme: ["pve-01"], standorte: ["rz"], typen: ["pve"],
+  wann: "jeden Sonntag um 03:00", fehler: null, seit: "2026-08-23T01:00:00Z", bis: "2026-08-23T03:00:00Z", naechstes: "2026-08-30T01:00:00Z" };
+
+test("Wartung steht dort, wo die Ampel steht — und die Kurzlage sagt nicht „Passt alles“", async () => {
+  const zustand = await echterZustand();
+  const w = { id: "w1", name: FENSTER.name, bis: FENSTER.bis };
+  zustand.incidents = [];
+  zustand.wartung = [FENSTER];
+  for (const x of [...zustand.hosts, ...zustand.tunnels]) { x.status = "ok"; x.wartung = null; }
+  for (const s of zustand.sites) s.wartung = w;
+  Object.assign(zustand.hosts[0], { status: "crit", reachable: false, wartung: w });
+  zustand.tunnels[0].wartung = w;
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+  const seiten = zeichneAlles(sandbox, ziele);
+  for (const v of ["lage", "sites", "vpn"]) assert.match(seiten[v], /title="Updates &lt;b&gt;[^"]*">Wartung bis /, v);
+  assert.match(seiten.kurz, /Wartung läuft/);
+  assert.match(seiten.kurz, /In Wartung, neue Störungen entstehen dort nicht: <b>Updates &lt;b&gt;/);
+  ui.state.view = "system"; ui.state.detail = { id: zustand.hosts[0].id, tage: 1 }; ui.render();
+  assert.match(ziele.get("#wrap").innerHTML, /Wartung bis/);
+  for (const [v, html] of Object.entries(seiten)) assert.ok(!/undefined|NaN|Anzeigefehler/.test(html), v);
+});
+
+test("Ein krummes Fenster aus der Datei wird benannt, und die Liste zeigt jeden Zustand", async () => {
+  const zustand = await echterZustand();
+  zustand.wartung = [FENSTER, { ...FENSTER, id: "w2", name: "Später", bis: null, seit: null }, { ...FENSTER, id: "w3", name: "Alt", bis: null, naechstes: null },
+    { ...FENSTER, id: "w4", name: "Krumm", bis: null, naechstes: null, dauer: null, fehler: "Beginn „25:00“ ist keine Uhrzeit" }];
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+  ui.state.view = "verwaltung"; ui.state.adminTab = "wartung"; ui.render();
+  const html = ziele.get("#wrap").innerHTML;
+  for (const x of [/läuft bis/, /So\.? 30\.08/, />vorbei</, /25:00/, /90 min/, /data-action="admin-new" data-kind="wartung"/, /Standort Rechenzentrum|Standort /]) assert.match(html, x);
+  assert.ok(!/undefined|NaN|null/.test(html));
+  ui.state.view = "kurz"; ui.render();
+  assert.match(ziele.get("#wrap").innerHTML, /Wartungsfenster mit Fehler: <b>Krumm/);
+});
+
+test("Fenster anlegen und ändern: was angekreuzt ist, geht hinaus", async () => {
+  const zustand = await echterZustand(), { sandbox, ziele, LEITSTAND } = ladeUi(), rufe = [];
+  zustand.wartung = [{ ...FENSTER, systeme: ["verschwunden"] }];
+  LEITSTAND.call = async (m, p, b) => { rufe.push([m, p, JSON.parse(JSON.stringify(b))]); return {}; };
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+
+  vm.runInContext(`openForm("wartung", "new")`, sandbox);
+  assert.match(ziele.get("#overlays").innerHTML, /data-feld="tage" data-id="so"\s+aria-current="true"/);
+  Object.assign(ui.state.form.data, { name: "Umzug", art: "einmal", standorte: ["rz"] });
+  await vm.runInContext("formSave()", sandbox);
+  assert.equal(rufe.length, 0); assert.equal(ui.state.form.error, "Das Datum fehlt.");
+  ui.state.form.data.datum = "2026-12-27";
+  await vm.runInContext("formSave()", sandbox);
+  assert.deepEqual(rufe[0], ["POST", "/api/admin/wartung", { name: "Umzug", zeit: "03:00", dauer: 120, datum: "2026-12-27", tage: [], systeme: [], standorte: ["rz"], typen: [] }]);
+
+  vm.runInContext(`openForm("wartung", "edit", "w1")`, sandbox);
+  assert.match(ziele.get("#overlays").innerHTML, /verschwunden \(nicht angelegt\)/, "sonst ließe es sich nie abwählen");
+  await vm.runInContext("formSave()", sandbox);
+  assert.deepEqual([rufe[1][0], rufe[1][1], rufe[1][2].datum], ["PUT", "/api/admin/wartung/w1", null]);
+});

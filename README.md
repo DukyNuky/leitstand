@@ -245,6 +245,32 @@ ausgefallen ist.
 Das Token geht nur an den Server, für den es eingetragen wurde: ändert sich
 dessen Adresse, muss es neu eingegeben werden.
 
+### Wartungsfenster
+
+Ein geplanter Neustart soll niemanden wecken. Unter **Verwaltung → Wartung**
+lassen sich Fenster anlegen, einmalig oder wiederkehrend, für einzelne Systeme
+und Tunnel, für einen Standort oder für alle Systeme eines Typs. Im Fenster wird
+weiter gemessen und angezeigt — es entsteht nur keine *neue* Störung. Was vorher
+offen war, bleibt offen; was danach noch gestört ist, wird dann gemeldet.
+
+Im Bestand sieht das so aus und lässt sich auch von Hand schreiben:
+
+```yaml
+wartung:
+  - id: w1
+    name: Updates Proxmox
+    tage: [so]              # Tag des Beginns; ohne Angabe täglich
+    zeit: 03:00             # Ortszeit des Dienstes (TZ)
+    dauer: 120              # Minuten, auch über Mitternacht
+    typen: [pve, pbs]       # und/oder systeme: [...], standorte: [...]
+  - id: w2
+    name: Umzug RZ
+    datum: 2026-12-27       # einmalig statt tage
+    zeit: 22:00
+    dauer: 600
+    standorte: [rz]
+```
+
 ## Welche Fassung läuft gerade?
 
 Bei automatischem Redeploy ist das die Frage, die man am häufigsten hat: Portainer
@@ -316,6 +342,7 @@ einen Texteditor:
 | **Tunnel** | anlegen, ändern, löschen · Strecke, Transfernetz, Gegenstelle im Tunnel · **beide WireGuard-Enden** auswählen, Transfernetz und Gegenstelle aus den Peers übernehmen · das Interface wird vom verknüpften Peer **gelesen** und nur dort gefragt, wo es niemand melden kann — dann als Auswahl über die gemeldeten Namen |
 | **Startseite** | Gruppen anlegen, umbenennen, sortieren · Verknüpfungen hinzufügen, mit System verbinden, sortieren, löschen |
 | **Schwellwerte** | Intervall, Zeitlimit, Fehlschläge bis Rot, „langsam“, Zertifikatsfristen, eigensignierte Zertifikate bewerten oder übergehen, Verlaufslänge, ICMP |
+| **Wartung** | Wartungsfenster, einmalig oder wiederkehrend, für System, Standort oder Typ |
 | **Benachrichtigung** | ntfy und Totmannschalter einrichten und **testen** — siehe *Geweckt werden* |
 | **Sicherung** | frühere Stände ansehen — Sicherung und Tagesauszüge, je mit Inhalt — und einen davon **zurückholen** |
 
@@ -497,6 +524,7 @@ server/
   src/collectors/adguard.js   Anfragen, Blockanteil, Bearbeitungszeit, Filterlisten
   src/collectors/portainer.js Umgebungen, Stacks, Container — und wer klemmt
   src/collectors/index.js     alle Sammler an einer Stelle
+  src/wartung.js          Wartungsfenster: wann eines läuft und wofür es gilt
   src/alarm.js            Meldung über ntfy, Totmannschalter — ab Werk aus
   src/secrets.js          Zugangsdaten, 0600, nach außen nur maskiert
   src/api.js              Zustand in der Form, die die Oberfläche erwartet
