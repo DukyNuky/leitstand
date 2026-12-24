@@ -12,7 +12,7 @@ Abhängigkeit.
 **Alles, was angezeigt wird, ist gemessen.** Es gibt keinen Beispielbestand mehr,
 auf den die Oberfläche zurückfällt: antwortet der Dienst nicht, sagt sie das und
 zeigt nichts. Nur die Bereiche, die noch gar nicht angebunden sind
-(Alarm-Postfach, HAProxy, Road-Warrior, Sicherungsaufträge, Push-Kanäle), zeigen
+(Alarm-Postfach, HAProxy, Road-Warrior), zeigen
 je *ein* ausdrücklich als **Beispiel** gekennzeichnetes Muster — damit sichtbar
 bleibt, was dort einmal stehen wird.
 
@@ -85,6 +85,8 @@ Geräte gezogen. Im Volume liegen danach:
 /data/secrets.json         Zugangsdaten, Rechte 0600
 /data/zugang.json          Anmeldung: abgeleitetes Passwort und Sitzungen, Rechte 0600
 /data/incidents.json       Störungen, Quittierungen und Stummschaltungen, überlebt Neustarts
+/data/alarm.json           Benachrichtigung: Server, Thema, Token, Healthcheck — Rechte 0600
+/data/alarm-stand.json     was schon gemeldet wurde, damit ein Neustart nichts wiederholt
 /data/archiv/              ein Auszug des Bestands je Tag, an dem er sich geändert hat
 /data/verlauf/             Zeitreihen: eine Datei je Tag, eine Zeile je Messpunkt
 ```
@@ -208,10 +210,40 @@ noch unbekannte Kennzahlen einen Strich — **nie einen erfundenen Wert.**
 **Was als Nächstes ansteht, steht in [TODO.md](TODO.md)** — je Punkt mit Grund,
 Einstieg und dem, woran man erkennt, dass er fertig ist.
 
-**Was ausdrücklich noch fehlt: die Alarmierung.** Push-Kanäle und Totmannschalter
-stehen aus (Stufe 6). Bis dahin ist der Leitstand ein Bildschirm, kein Wecker —
-wer nicht hinsieht, erfährt nichts. Das ist der wichtigste offene Punkt und steht
-deshalb auch in der Oberfläche unter *Einstellungen → Ausbaustand*.
+## Geweckt werden
+
+Ab Werk ist der Leitstand ein Bildschirm: wer nicht hinsieht, erfährt nichts, und
+nach außen geht kein einziger Aufruf. Unter **Verwaltung → Benachrichtigung**
+wird daraus ein Wecker. Beide Wege sind unabhängig voneinander:
+
+**ntfy** — Server und Thema eintragen, bei geschütztem Thema ein Token, dann
+*Test senden*. Gemeldet werden neue Störungen ab der gewählten Schwere, eine
+Verschlechterung und die Entwarnung.
+
+- Wiederholt wird nach vier Stunden (einstellbar, `0` = nie), solange niemand
+  **quittiert**. **Stummgeschaltet** heißt: gar nichts, auch keine Entwarnung;
+  hält die Störung danach an, wird sie dann gemeldet.
+- Entwarnung gibt es erst nach einer Minute ohne Rückfall. Ein System, das alle
+  paar Runden wegbricht, ist eine Störung und nicht zwanzig.
+- Fällt viel auf einmal aus, kommt **eine** Nachricht. Nach fünf Nachrichten in
+  kurzer Folge höchstens eine alle zwei Minuten — mit allem, was sich bis dahin
+  gesammelt hat.
+- Kommt eine Meldung nicht an, wird sie nachgeholt, und über jeder Ansicht steht
+  ein roter Streifen mit dem Grund.
+
+Auf einem offenen Server wie `ntfy.sh` kann jeder mitlesen, der das Thema kennt.
+In den Nachrichten stehen Systemnamen und Fehlertexte: also ein langes,
+zufälliges Thema wählen oder einen eigenen Server mit Token nehmen.
+
+**Totmannschalter** — die Adresse eines Healthchecks *außerhalb* des eigenen
+Netzes (Healthchecks.io und Verwandte; dort Takt eine Minute, Nachfrist etwa
+fünf). Der Leitstand ruft sie jede Minute auf, solange seine Prüfläufe zu Ende
+kommen. Bleibt der Ruf aus, meldet sich der fremde Dienst — das ist der einzige
+Weg, auf dem auffällt, dass der Leitstand selbst, sein Wirt oder der Anschluss
+ausgefallen ist.
+
+Das Token geht nur an den Server, für den es eingetragen wurde: ändert sich
+dessen Adresse, muss es neu eingegeben werden.
 
 ## Welche Fassung läuft gerade?
 
@@ -284,6 +316,7 @@ einen Texteditor:
 | **Tunnel** | anlegen, ändern, löschen · Strecke, Transfernetz, Gegenstelle im Tunnel · **beide WireGuard-Enden** auswählen, Transfernetz und Gegenstelle aus den Peers übernehmen · das Interface wird vom verknüpften Peer **gelesen** und nur dort gefragt, wo es niemand melden kann — dann als Auswahl über die gemeldeten Namen |
 | **Startseite** | Gruppen anlegen, umbenennen, sortieren · Verknüpfungen hinzufügen, mit System verbinden, sortieren, löschen |
 | **Schwellwerte** | Intervall, Zeitlimit, Fehlschläge bis Rot, „langsam“, Zertifikatsfristen, eigensignierte Zertifikate bewerten oder übergehen, Verlaufslänge, ICMP |
+| **Benachrichtigung** | ntfy und Totmannschalter einrichten und **testen** — siehe *Geweckt werden* |
 | **Sicherung** | frühere Stände ansehen — Sicherung und Tagesauszüge, je mit Inhalt — und einen davon **zurückholen** |
 
 Alles landet in derselben `inventory.yaml`, die sich auch von Hand bearbeiten
@@ -464,6 +497,7 @@ server/
   src/collectors/adguard.js   Anfragen, Blockanteil, Bearbeitungszeit, Filterlisten
   src/collectors/portainer.js Umgebungen, Stacks, Container — und wer klemmt
   src/collectors/index.js     alle Sammler an einer Stelle
+  src/alarm.js            Meldung über ntfy, Totmannschalter — ab Werk aus
   src/secrets.js          Zugangsdaten, 0600, nach außen nur maskiert
   src/api.js              Zustand in der Form, die die Oberfläche erwartet
   src/version.js          welche Fassung läuft: Abbild, Arbeitsbaum oder Dateistand
@@ -537,15 +571,17 @@ ausgerichtet gelesen wird. Ein helles Thema ist vollständig mitgeführt.
    *Mail* echt: Durchsatz und Warteschlange beider Systeme in einer Tabelle,
    Quarantäne, Signaturstand, Container und Postfächer
 5. Tunnel eintragen (Gegenstelle im Transfernetz) und die Startseite befüllen
-6. Bei der Firewall den API-Schlüssel hinterlegen, dann am Tunnel den
+6. Unter *Verwaltung → Benachrichtigung* ntfy und den Totmannschalter einrichten
+   und beide testen — vorher weckt der Leitstand niemanden
+7. Bei der Firewall den API-Schlüssel hinterlegen, dann am Tunnel den
    **WireGuard-Peer** auswählen — danach steht in der Tunnelzeile der echte
    Handshake statt eines Strichs
 
 **Am Werkzeug:**
 
-7. OPNsense: die HAProxy-Backends — Schnittstellen, Gateways,
+8. OPNsense: die HAProxy-Backends — Schnittstellen, Gateways,
    Zustandstabelle und CARP stehen; ein Dienst, der von außen erreichbar
    aussieht, intern aber auf null Servern läuft, fällt sonst erst dem
    Benutzer auf
-8. Alarm-Postfach anbinden (IMAP IDLE + Regelwerk)
-9. **Push-Kanäle und Totmannschalter** — solange die fehlen, muss jemand hinsehen
+9. Alarm-Postfach anbinden (IMAP IDLE + Regelwerk)
+10. TrueNAS und Home Assistant über ihre API lesen

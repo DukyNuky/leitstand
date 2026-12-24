@@ -144,3 +144,64 @@ test("Lässt sich der Zustand nicht bauen, zählt /api/version mit — und der D
     assert.equal(danach.zustand.fehler, 4, "aber dass es nicht ging, bleibt stehen");
   } finally { console.error = echt; d.ende(); }
 });
+
+/* ---------- Der Takt selbst ---------- */
+
+test("Ein geänderter Abstand gilt sofort, nicht erst nach einem Neustart", async () => {
+  const e = new Engine(bestand([], { interval: 3600 }));
+  try {
+    e.start(); await e.laufend;
+    const erster = e.lastRun;
+    e.reload(bestand([], { interval: 1 }));
+    await new Promise(r => setTimeout(r, 1300));
+    assert.notEqual(e.lastRun, erster);
+    const uhr = e.timer;
+    e.reload(bestand([], { interval: 1 }));
+    assert.equal(e.timer, uhr, "bleibt er gleich, läuft die Uhr weiter");
+  } finally { e.stop(); }
+});
+
+test("Ein unsinniger Abstand macht aus der Überwachung kein Dauerfeuer", async () => {
+  const inv = bestand([]);
+  inv.settings.interval = "alle 15 s";
+  const e = new Engine(inv);
+  let n = 0; e.listeners.add(() => n++);
+  try { e.start(); await new Promise(r => setTimeout(r, 100)); assert.ok(n <= 1, `${n} Durchläufe in 100 ms`); }
+  finally { e.stop(); }
+});
+
+test("Ein Durchlauf, der wirft, beendet den Dienst nicht", async () => {
+  const e = new Engine(bestand([]), { collectors: null });
+  const echt = console.error, zeilen = []; console.error = (...a) => zeilen.push(a.join(" "));
+  e.verlauf = { sammle() { throw new Error("Platte weg"); }, takt() { throw new Error("Platte weg"); } };
+  e.sites = null;
+  Object.defineProperty(e, "incidents", { get() { throw new Error("kaputt"); } });
+  try { e.start(); await new Promise(r => setTimeout(r, 60)); assert.ok(zeilen.some(z => z.includes("[durchlauf]"))); }
+  finally { console.error = echt; e.timer && clearInterval(e.timer); }
+});
+
+test("Hakt es eine einzige Runde lang, ist noch kein Standort ausgefallen", async () => {
+  const port = await zu();
+  const e = new Engine(bestand(["a", "b"].map(id => ({ id, type: "other", site: "hq", ip: "127.0.0.1", checks: [{ kind: "tcp", port }] })),
+    { fail_threshold: 3, warn_threshold: 2 }));
+  await e.runOnce();
+  assert.equal(e.incidents.size, 0);
+  await e.runOnce();
+  assert.equal([...e.incidents.values()].filter(i => i.kind === "site").length, 1);
+});
+
+test("Nach einem Neustart wird ein ausgefallener Standort nicht wieder gelb", async () => {
+  const port = await zu(), dir = fs.mkdtempSync(path.join(os.tmpdir(), "leitstand-betrieb-"));
+  const neu = () => new Engine(bestand(["a", "b"].map(id => ({ id, type: "other", site: "hq", ip: "127.0.0.1", checks: [{ kind: "tcp", port }] })),
+    { fail_threshold: 3, warn_threshold: 1 }), { statePath: path.join(dir, "incidents.json") });
+  try {
+    const e = neu();
+    for (let i = 0; i < 3; i++) await e.runOnce();
+    const s = x => [...x.incidents.values()].find(i => i.kind === "site");
+    assert.equal(s(e).sev, "crit");
+    const f = neu(); await f.runOnce();
+    assert.equal(f.hosts.get("a").status, "warn");
+    assert.equal(s(f).sev, "crit");
+    assert.equal(s(f).id, s(e).id);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

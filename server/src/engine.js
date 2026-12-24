@@ -17,6 +17,7 @@ export class Engine {
     this.statePath = opts.statePath || null;
     this.collectors = opts.collectors || {};      /* typ -> async (host) => Zusatzdaten */
     this.verlauf = opts.verlauf || null;          /* Zeitreihen-Ablage, siehe verlauf.js */
+    this.alarm = opts.alarm || null;              /* Meldung nach außen, siehe alarm.js */
     this.hosts = new Map();
     this.tunnels = new Map();
     this.linkChecks = new Map();                  /* url -> Ampel einer Startseiten-Kachel */
@@ -58,6 +59,9 @@ export class Engine {
     for (const [fp, inc] of this.incidents)
       if (inc.host && !this.hosts.has(inc.host) && !this.tunnels.has(inc.host)) this.incidents.delete(fp);
     for (const h of inv.hosts) if (h.monitor === false) this.#ausgenommen(h.id);
+    /* Ein geänderter Abstand gilt ab jetzt und nicht erst nach einem
+       Neustart — so steht es auch in der Verwaltung. */
+    if (this.timer && this.timerAbstand !== abstand(inv.settings)) { clearInterval(this.timer); this.#takt(); }
   }
 
   /* Wer von der Überwachung ausgenommen wird, nimmt seine offene Störung
@@ -104,18 +108,31 @@ export class Engine {
     this.lastRun = new Date().toISOString();
     this.#verlaufNotieren();
     this.#saveState();
+    /* Erst hier: die Bündelung nach Standort steht, und was gemeldet wird,
+       ist der fertige Stand. Gewartet wird auf nichts davon. */
+    this.alarm?.abgleich(this);
     this.#emit();
   }
 
   start() {
     if (this.timer) return;
-    const every = (this.inv.settings.interval || 15) * 1000;
-    this.runOnce();
-    this.timer = setInterval(() => this.runOnce(), every);
+    this.#takt();
+    this.alarm?.start(this);
+  }
+  /* Ein Durchlauf, der wirft, ist kein Grund, den Dienst zu beenden — der
+     nächste kann gelingen. Bleibt es dabei, bleibt `lastRun` stehen, und
+     daran merken es die Oberfläche und der Totmannschalter. */
+  #takt() {
+    const lauf = () => this.runOnce().catch(e => console.error("[durchlauf]", e));
+    const every = abstand(this.inv.settings);
+    lauf();
+    this.timer = setInterval(lauf, every);
+    this.timerAbstand = every;
     if (this.timer.unref) this.timer.unref();
   }
   stop() {
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    this.alarm?.stop();
     /* Was im laufenden Takt schon gemessen wurde, gehört auf die Platte,
        bevor der Prozess geht — sonst fehlt nach jedem Neustart die letzte
        Minute, und die ist die interessanteste. */
@@ -461,6 +478,7 @@ export class Engine {
       const alleStill = geprüft.length >= 2 && still.length === geprüft.length;
 
       if (!alleStill) {
+        this.anlauf.delete(fp);
         this.incidents.delete(fp);
         for (const inc of this.incidents.values())
           if (inc.suppressedBy === fp) { delete inc.suppressedBy; }
@@ -472,9 +490,19 @@ export class Engine {
       const open = this.incidents.get(fp);
       const now = new Date().toISOString();
       if (open) {
-        open.count++; open.last = now; open.sev = schwere; open.affected = betroffen;
+        /* Nach einem Neustart zählen die Systeme ihre Fehlschläge von vorn
+           und stehen kurz auf Gelb. Besser geworden ist dadurch nichts. */
+        open.count++; open.last = now; open.sev = worse(open.sev, schwere); open.affected = betroffen;
         open.detail = rollupDetail(site, still, tunnels);
       } else {
+        /* Dieselbe Zurückhaltung wie beim einzelnen System: eine gelbe Runde
+           ist ein Aussetzer. Hakt es beim Leitstand selbst, stünden sonst
+           schlagartig alle Standorte als Störung da. */
+        if (schwere === "warn") {
+          const n = (this.anlauf.get(fp)?.n || 0) + 1;
+          if (n < (this.inv.settings.warn_threshold ?? 2)) { this.anlauf.set(fp, { fp, n }); continue; }
+        }
+        this.anlauf.delete(fp);
         this.incidents.set(fp, {
           id: `INC-${String(++this.seq).padStart(4, "0")}`,
           fingerprint: fp, sev: schwere, host: site.id, site: site.id, kind: "site",
@@ -545,6 +573,8 @@ export class Engine {
     this.#saveState(); this.#emit();
     return until;
   }
+  /* Ob über diesen Gegenstand gerade nicht gemeldet werden soll. */
+  ruht(kind, id) { return !!this.stummBis(id); }
   stummBis(subject) {
     const bis = this.stumm.get(subject);
     if (!bis) return null;
@@ -556,12 +586,16 @@ export class Engine {
   /* ---------- Fortschreibung über Neustarts ---------- */
   #saveState() {
     if (!this.statePath) return;
+    /* Erst daneben, dann umbenennen: bricht der Strom mitten im Schreiben
+       weg, bliebe sonst eine halbe Datei — und mit ihr wären alle
+       Quittierungen fort. */
     try {
-      fs.writeFileSync(this.statePath, JSON.stringify({
+      fs.writeFileSync(this.statePath + ".tmp", JSON.stringify({
         seq: this.seq,
         incidents: [...this.incidents.entries()].map(([fp, i]) => [fp, i]),
         stumm: [...this.stumm.entries()]
       }), { mode: 0o640 });
+      fs.renameSync(this.statePath + ".tmp", this.statePath);
     } catch {}
   }
   #loadState() {
@@ -670,6 +704,13 @@ function rollupDetail(site, still, tunnels) {
 }
 
 function push(arr, v, max) { arr.push(v); while (arr.length > max) arr.shift(); }
+
+/* Ein Tippfehler im Feld ergäbe sonst NaN, und damit fragte der Dienst
+   sämtliche Geräte jede Millisekunde ab. */
+function abstand(settings) {
+  const s = Number(settings.interval);
+  return (Number.isFinite(s) && s > 0 ? Math.max(1, s) : 15) * 1000;
+}
 
 /* Nur echte Messwerte gehen in die Zeitreihe. Ein Sammler, der nichts
    liefert, hinterlässt eine Lücke — keine Null, die sich später wie eine

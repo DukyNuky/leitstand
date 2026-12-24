@@ -52,7 +52,10 @@ export function buildState(engine, secrets, bestand = null) {
            belegen. Die Einstellungen-Ansicht zeigt das, damit niemand raten
            muss, ob überhaupt geschrieben wird — und ein Schreibfehler
            (volles Volume) sichtbar wird, statt still zu bleiben. */
-        verlauf: engine.verlauf ? engine.verlauf.info() : null
+        verlauf: engine.verlauf ? engine.verlauf.info() : null,
+        /* Ob jemand geweckt wird, und ob das zuletzt geklappt hat — ohne
+           Ziel und Token, denn diesen Zustand liest jeder. */
+        alarm: engine.alarm ? engine.alarm.info() : null
       },
       generated: new Date().toISOString()
     },
@@ -66,7 +69,7 @@ export function buildState(engine, secrets, bestand = null) {
     peers: peerViews(inv, engine),
     backups: backupViews(hosts),
     /* Diese Bereiche kennt der Dienst noch nicht — leer statt erfunden. */
-    haproxy: [], mails: [], mailrules: [], routes: []
+    haproxy: [], mails: [], mailrules: []
   };
 }
 

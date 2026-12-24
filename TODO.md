@@ -296,25 +296,22 @@ gebaut.
 
 ---
 
-## 3. Alarmierung — Push-Kanäle und Totmannschalter
+## 3. Alarmierung — Push-Kanäle und Totmannschalter — **erledigt**
 
-**Warum.** Das ist die größte Lücke im ganzen Werkzeug: Bis hierhin ist der
-Leitstand ein Bildschirm, kein Wecker. Wer nicht hinsieht, erfährt nichts —
-auch nicht um drei Uhr nachts, wenn der Speicher volläuft. Und schweigt der
-Leitstand selbst, merkt es niemand: ein abgestürzter Wächter sieht aus wie
-ein ruhiges Netz.
+[`server/src/alarm.js`](server/src/alarm.js), angestoßen nach jedem Durchlauf.
+Ab Werk aus; einzurichten unter *Verwaltung → Benachrichtigung*, mit Test-Knopf.
 
-**Wo.** Neu (`server/src/alarm.js`), angestoßen aus
-[`Engine#reconcile`](server/src/engine.js); die Oberfläche hat unter
-*Benachrichtigungen* bereits eine Ansicht mit Beispiel
-([`ui/assets/examples.js`](ui/assets/examples.js), `route`).
+- **ntfy** meldet neue Störungen ab der eingestellten Schwere, Verschlechterung
+  und Entwarnung und wiederholt, solange niemand quittiert.
+- **Totmannschalter:** ein GET je Minute auf eine fremde Healthcheck-Adresse,
+  aber nur, solange Prüfläufe wirklich zu Ende kommen.
+- Gearbeitet wird mit einem Abgleich statt mit Ereignissen: gemerkt wird, was
+  *zugestellt* ist (`alarm-stand.json`). Deshalb wiederholt ein Neustart nichts,
+  und was nicht hinausging, ist beim nächsten Mal noch fällig.
+- Kommt nichts an, steht das als Streifen über jeder Ansicht.
 
-**Fertig, wenn.** Eine neue Störung ab einer einstellbaren Schwere geht binnen
-Sekunden als Push hinaus (ntfy zuerst — kein Konto, kein Anbieter dazwischen);
-Quittieren und Stummschalten unterdrücken Wiederholungen; ein Wiederholtakt
-verhindert die Alarmflut; und der Kern meldet sich minütlich bei einem externen
-Healthcheck, damit sein eigenes Verstummen auffällt. Kanal, Ziel und Schwelle
-stehen in der Oberfläche, nicht im Code.
+**Offen:** weitere Kanäle (Telegram, E-Mail) und Ruhezeiten nach Tageszeit. Für
+eine Nacht ohne Telefon genügt vorerst die Ruhezeit in der ntfy-App.
 
 ---
 
@@ -416,8 +413,9 @@ Zuordnung zu Standort oder Systemgruppe statt zu einem einzelnen Gerät.
   eine echte Ablage verdient (Punkt 4). Beides zu vermischen macht die
   Konfiguration schwerer zu retten, ohne die Messreihe besser zu machen.
 - **Zweiter Leitstand.** Die Architektur nennt einen kalten Zwilling auf
-  `pve-rz-01`. Solange der Erste nicht alarmiert, wäre ein Zweiter nur doppelt
-  stumm — erst Punkt 3, dann diese Frage.
+  `pve-rz-01`. Der Erste alarmiert inzwischen, und fällt er ganz aus, sagt es
+  der Totmannschalter. Offen ist, ob das genügt — und wie ein Zweiter erfährt,
+  dass er übernehmen soll, ohne dass beide dieselbe Störung melden.
 - **Wie weit darf der Leitstand eingreifen?** Heute liest er ausschließlich.
   Steuerbefehle (Dienst neu starten, Tunnel neu aushandeln) sind vorgesehen,
   aber nur über einen getrennten, ausdrücklich freigeschalteten Pfad. Diese

@@ -21,6 +21,9 @@
      PUT    /api/admin/settings   Schwellwerte
      POST   /api/admin/credentials/:id    Zugangsdaten setzen
      DELETE /api/admin/credentials/:id
+     GET    /api/admin/alarm      Benachrichtigung: Einstellungen, Token maskiert
+     PUT    /api/admin/alarm      ändern — leeres Token heißt „unverändert", null „entfernen"
+     POST   /api/admin/alarm/test Probemeldung mit dem, was im Formular steht — { kanal, … }
      POST   /api/admin/test       Verbindung prüfen, ohne zu speichern
      POST   /api/admin/diagnose   jeden Aufruf einzeln zeigen — { id }
      GET    /api/admin/staende    frühere Stände: Sicherung und Archiv
@@ -41,6 +44,7 @@ import { Verlauf, verdichte, belegteReihen } from "./verlauf.js";
 import { runCheck } from "./probe.js";
 import { Zugang, sitzungAus, keks, fremdeHerkunft, MINDESTLAENGE } from "./zugang.js";
 import { buildInfo } from "./version.js";
+import { Alarm, AlarmFehler } from "./alarm.js";
 import { diagnoseHost, alsText } from "./diagnose.js";
 import { ticketVergessen, speicherVergessen } from "./collectors/pmg.js";
 import { speicherVergessen as mailcowVergessen } from "./collectors/mailcow.js";
@@ -132,7 +136,13 @@ export function createServer(opts = {}) {
   });
   verlauf.aufraeumen();
 
-  const engine = new Engine(inv, { statePath: stateFile, collectors: makeCollectors(secrets), verlauf });
+  /* Zwei Dateien: was eingestellt ist und was schon gemeldet wurde. Die
+     zweite schreibt der Dienst laufend, die erste nur, wenn jemand etwas
+     ändert — ein abgebrochener Schreibvorgang soll nicht beides kosten. */
+  const alarm = new Alarm(opts.alarm || process.env.LEITSTAND_ALARM || beside("alarm.json"),
+    beside("alarm-stand.json"), opts.alarmOptionen);
+
+  const engine = new Engine(inv, { statePath: stateFile, collectors: makeCollectors(secrets), verlauf, alarm });
 
   /* Der Healthcheck fragt /api/version, damit ein Anzeigefehler keine
      Neustartschleife auslöst. Damit der Fehler trotzdem jemandem auffällt,
@@ -191,7 +201,7 @@ export function createServer(opts = {}) {
       if (p.startsWith("/api/")) return await api(req, res, p, url);
       return serveStatic(res, p);
     } catch (e) {
-      if (e instanceof Inv.InventoryError) return json(res, 400, { error: e.message });
+      if (e instanceof Inv.InventoryError || e instanceof AlarmFehler) return json(res, 400, { error: e.message });
       if (!e.gezaehlt) console.error("[server]", e);
       /* Läuft die Antwort schon, lässt sich kein Fehler mehr hineinschreiben.
          Der Versuch würfe selbst — und risse den ganzen Dienst mit. */
@@ -401,6 +411,16 @@ export function createServer(opts = {}) {
       if (m === "DELETE") { secrets.remove(id); vergiss(id); return json(res, 200, { ok: true }); }
     }
 
+    /* ---- Benachrichtigung ---- */
+    if (p === "/api/admin/alarm" && m === "GET")
+      return json(res, 200, { einstellung: alarm.einstellung(), stand: alarm.info() });
+    if (p === "/api/admin/alarm" && m === "PUT") {
+      const r = alarm.setze(await readJson(req));
+      engine.announce();
+      return json(res, 200, { ok: true, ...r });
+    }
+    if (p === "/api/admin/alarm/test" && m === "POST") return json(res, 200, await alarm.teste(await readJson(req)));
+
     if (p === "/api/admin/test" && m === "POST") {
       const body = await readJson(req);
       return json(res, 200, await testTarget(body));
@@ -559,6 +579,7 @@ export function createServer(opts = {}) {
   server.secrets = secrets;
   server.zugang = zugang;
   server.verlauf = verlauf;
+  server.alarm = alarm;
   server.getInventory = () => inv;
   server.settings = () => inv.settings;
   return server;

@@ -5,4 +5,7 @@ docs
 server/test
 server/secrets.json
 server/incidents.json
+server/alarm.json
+server/alarm-stand.json
+server/zugang.json
 server/*.bak

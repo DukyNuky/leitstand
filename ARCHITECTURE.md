@@ -156,7 +156,24 @@ Punkt — steht in [TODO.md](TODO.md).
 | 3 | OPNsense/pfSense inkl. WireGuard-Handshake | **OPNsense vollständig** — Fassung, Laufzeit, Last, Speicher, Platte, **Schnittstellen einzeln** (Durchsatz, Pakete, Fehler, Verwürfe, Verbindungszustand, Verlauf je Leitung), **Gateways**, **Zustandstabelle**, **CARP**, Peers und Handshake am Tunnel; offen sind nur die HAProxy-Backends. pfSense liefert dasselbe, **aber nur mit dem Fremdpaket `pfSense-pkg-API`** — das nicht im Paketverzeichnis steht und für neuere Fassungen fehlt; ohne es bleibt es bei der Erreichbarkeit |
 | 4 | Alarm-Postfach mit Regelwerk | offen — die Ansicht erklärt den Weg und zeigt ein Beispiel |
 | 5 | TrueNAS, AdGuard, Portainer, Mailcow, UniFi, Home Assistant | **AdGuard Home, Portainer, Mailcow und der UniFi Controller gebaut** — AdGuard zusätzlich mit einer echten Auflösung über UDP/53 als *wesentlicher* Prüfung; Mailcow mit Containern, Warteschlange samt Grund, Postfächern und rspamd, in derselben Ansicht *Mail* wie der Gateway; UniFi mit jedem Access Point einzeln, Kanalbelegung je Funkband und dem Zustand, den ein Ping nie sieht — in der Ansicht *Netz* unter den Firewalls. TrueNAS und Home Assistant offen — bislang nur Erreichbarkeit |
-| 6 | Wartungsfenster, Zeitreihen-Detailseiten, **Push-Kanäle und Totmannschalter** | Zeitreihen und Detailseite **gebaut** (eigene Ablage statt VictoriaMetrics, siehe unten); Wartungsfenster, Push und Totmannschalter offen — ohne sie ist der Leitstand ein Bildschirm, kein Wecker |
+| 6 | Wartungsfenster, Zeitreihen-Detailseiten, **Push-Kanäle und Totmannschalter** | Zeitreihen und Detailseite **gebaut** (eigene Ablage statt VictoriaMetrics, siehe unten); **Push über ntfy und Totmannschalter gebaut** — ab Werk aus, siehe unten; Wartungsfenster offen |
+
+### Alarmierung: ein Abgleich statt einer Ereigniskette
+
+`server/src/alarm.js` hängt sich nicht an das Entstehen einer Störung, sondern
+vergleicht nach jedem Durchlauf zwei Listen: was offen ist und was zuletzt
+*zugestellt* wurde. Der Unterschied ist die Nachricht. Daraus folgt ohne eigenen
+Code, was bei einer Ereigniskette je ein Sonderfall wäre: ein Fehlschlag wird
+nachgeholt, ein Neustart wiederholt nichts, und eine Flut wird eine Nachricht.
+
+- Angestoßen wird erst nach der Standort-Bündelung, sonst meldeten sich zwölf
+  Systeme, bevor feststeht, dass es ein Standort war.
+- Gewartet wird auf nichts. Ein hängender Push-Dienst kostet sein Zeitlimit,
+  nicht den Durchlauf.
+- Einstellungen und Stand liegen in eigenen Dateien und nicht unter `settings`:
+  die stehen in `/api/state`, und den liest jeder.
+- Der Totmannschalter bezeugt den **Prüflauf**, nicht den Prozess. Er schweigt,
+  wenn seit zwei Abständen und zwei Minuten keiner zu Ende kam.
 
 ### Zeitreihen: eine Datei je Tag statt einer Datenbank
 

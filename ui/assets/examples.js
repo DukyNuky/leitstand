@@ -40,12 +40,6 @@ const EXAMPLES = {
     sev: "crit", target: "Störung + Push", hits: null, active: true
   },
 
-  /* Stufe 6 — Benachrichtigungswege */
-  route: {
-    channel: "ntfy", to: "ntfy.example.org/leitstand", sev: "kritisch + Warnung",
-    quiet: "nein", on: false
-  },
-
   /* Stufe 3 — WireGuard über die Firewall-API */
   peer: {
     id: "beispiel", name: "laptop", device: "Notebook · Linux", site: null,

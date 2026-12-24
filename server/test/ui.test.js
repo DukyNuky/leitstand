@@ -2681,3 +2681,95 @@ test("Der Reiter Sicherung sagt, dass Zugangsdaten nicht dabei sind", async () =
   ui.state.adminTab = "staende"; ui.state.view = "verwaltung"; ui.render();
   assert.match(ziele.get("#wrap").innerHTML, /Zugangsdaten sind mit Absicht nicht dabei/);
 });
+
+/* ============================================================
+   Benachrichtigung
+   ============================================================ */
+
+const ALARM = { an: true, kanal: "ntfy", min: "crit", wiederholen: 240, zuletzt: null, fehler: null, wartend: 0, gemeldet: 0, defekt: null,
+  totmann: { an: false, zuletzt: null, fehler: null, ausgesetzt: false } };
+
+test("Ob jemand geweckt wird, steht auf der Kurzlage — auch wenn sonst nichts fehlt", async () => {
+  const zustand = await echterZustand();
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+  assert.equal(zustand.meta.runtime.alarm.an, false, "ab Werk aus");
+  ui.state.view = "kurz"; ui.render();
+  assert.match(ziele.get("#wrap").innerHTML, /Es wird niemand geweckt/);
+  assert.ok(!/stalebar/.test(ziele.get("#top").innerHTML), "aus ist eine Entscheidung und kein Fehler");
+
+  zustand.meta.runtime.alarm = { ...ALARM, totmann: { ...ALARM.totmann, an: true, zuletzt: "2026-08-20T10:00:00Z" } };
+  ui.applyLive(zustand);
+  assert.ok(!/geweckt|Totmann/.test(ziele.get("#wrap").innerHTML), "läuft beides, schweigt die Liste darüber");
+});
+
+test("Kommt der Wecker nicht durch, steht das über jeder Ansicht", async () => {
+  const zustand = await echterZustand();
+  zustand.meta.runtime.alarm = { ...ALARM, wartend: 2, fehler: { text: "Der Dienst meldet einen Fehler (503).", seit: "2026-08-20T10:00:00Z" },
+    totmann: { an: true, zuletzt: null, fehler: { text: "Name nicht <b>auflösbar.", seit: "2026-08-20T10:00:00Z" }, ausgesetzt: false } };
+  const { sandbox, ziele } = ladeUi();
+  sandbox.window.LeitstandUI.applyLive(zustand);
+  for (const v of ["lage", "netz", "cfg"]) {
+    sandbox.window.LeitstandUI.state.view = v; sandbox.window.LeitstandUI.render();
+    const oben = ziele.get("#top").innerHTML;
+    assert.match(oben, /Meldungen kommen nicht an[^]*503[^]*2 warten auf Zustellung/, v);
+    assert.match(oben, /Totmannschalter kommt nicht durch[^]*Name nicht &lt;b&gt;/, v);
+  }
+});
+
+test("Ein Dienst ohne Alarmteil bringt die Oberfläche nicht aus dem Tritt", async () => {
+  const zustand = await echterZustand();
+  delete zustand.meta.runtime.alarm;
+  const { sandbox, ziele } = ladeUi();
+  sandbox.window.LeitstandUI.state.mailTab = "cfg";
+  sandbox.window.LeitstandUI.applyLive(zustand);
+  const seiten = zeichneAlles(sandbox, ziele);
+  for (const [v, html] of Object.entries(seiten)) assert.ok(!/undefined|Anzeigefehler/.test(html), v);
+  assert.match(seiten.post, /meldet nicht, ob er benachrichtigt/);
+});
+
+test("Einstellen: das Token steht nie im Feld, leer bleibt es, null entfernt es", async () => {
+  const { sandbox, ziele, LEITSTAND } = ladeUi();
+  const ui = sandbox.window.LeitstandUI, rufe = [];
+  const einstellung = { an: true, server: "https://ntfy.example.org", thema: "leitstand", token: "tk_1••••9", min: "warn", wiederholen: 0, totmann: false, totmann_url: "" };
+  let antwort = { einstellung };
+  LEITSTAND.call = async (m, p, b) => { rufe.push([m, p, b && JSON.parse(JSON.stringify(b))]); return antwort; };
+  ui.applyLive(await echterZustand());
+  ui.state.view = "verwaltung"; ui.state.adminTab = "alarm"; ui.render();
+  await new Promise(r => setTimeout(r, 5));
+  assert.match(ziele.get("#wrap").innerHTML, /hinterlegt <span class="mono faint">tk_1/);
+
+  vm.runInContext("alarmForm()", sandbox);
+  const form = ziele.get("#overlays").innerHTML;
+  assert.match(form, /data-cred="token" type="password"\s+value=""/);
+  assert.match(form, /leer lassen, um es zu behalten/);
+  assert.match(form, /value="0"/, "„nie“ steht als 0 da, nicht als leeres Feld");
+
+  antwort = { ok: false, detail: "Verbindung abgewiesen.", hinweis: null };
+  await vm.runInContext(`alarmTest("ntfy")`, sandbox);
+  let [m, p, b] = rufe.at(-1);
+  assert.deepEqual([m, p, b.kanal, "token" in b], ["POST", "/api/admin/alarm/test", "ntfy", false]);
+  assert.match(ziele.get(".inspector-body").innerHTML, /Verbindung abgewiesen/);
+
+  ui.state.form.data.tokenWeg = true;
+  antwort = { einstellung: { ...einstellung, token: null }, hinweis: null };
+  await vm.runInContext("formSave()", sandbox);
+  [m, p, b] = rufe.at(-1);
+  assert.deepEqual([m, p, b.token], ["PUT", "/api/admin/alarm", null]);
+  assert.equal(ui.state.form, null);
+});
+
+test("Ein gescheiterter Abruf in der Verwaltung bleibt stehen, statt sich zu wiederholen", async () => {
+  for (const tab of ["alarm", "staende"]) {
+    const { sandbox, ziele, LEITSTAND } = ladeUi();
+    const ui = sandbox.window.LeitstandUI;
+    let n = 0;
+    LEITSTAND.call = async () => { n++; throw new Error("kaputt"); };
+    ui.applyLive(await echterZustand());
+    n = 0; ui.state.view = "verwaltung"; ui.state.adminTab = tab; ui.render();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(n, 1, tab);
+    assert.match(ziele.get("#wrap").innerHTML, /nicht lesbar: kaputt/, tab);
+  }
+});

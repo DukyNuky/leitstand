@@ -166,6 +166,10 @@ test("Der Dienst schreibt Messwerte und gibt sie über /api/verlauf zurück", as
   await new Promise(r => srv.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   try {
+    /* Kurz vor der vollen Minute lägen die beiden Durchläufe zu Recht in
+       zwei Takten. */
+    const rest = 60_000 - Date.now() % 60_000;
+    if (rest < 3000) await new Promise(r => setTimeout(r, rest + 20));
     await srv.engine.runOnce();
     await srv.engine.runOnce();
     /* Der laufende Takt wird erst mit seinem Ende geschrieben — im Test

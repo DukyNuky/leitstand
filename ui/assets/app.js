@@ -19,7 +19,7 @@
    ============================================================ */
 let SITES = [], HOSTS = [], TUNNELS = [], INCIDENTS = [], CERTS = [],
     LINKGROUPS = [], INTEGRATIONS = [], HAPROXY = [], PEERS = [],
-    BACKUPS = [], MAILS = [], MAILRULES = [], ROUTES = [];
+    BACKUPS = [], MAILS = [], MAILRULES = [];
 
 /* ============================================================
    Hilfsmittel
@@ -200,6 +200,8 @@ const state = {
   invFile: null,
   staende: null,
   staendeLaeuft: false,
+  alarm: null,                /* Einstellungen der Benachrichtigung, Token maskiert */
+  alarmLaeuft: false,
   diagnose: null,             /* Befund zu einem System, siehe diagnoseAnsicht */
   fassung: null,              /* der Stand, mit dem diese Seite geladen wurde */
   gestartet: null,            /* Startzeitpunkt des Dienstes beim Laden dieser Seite */
@@ -382,7 +384,7 @@ function renderTopbar() {
     : null;
   const v = detail || VIEWS.find(x => x.id === state.view) || VIEWS[0];
   return `<div class="topbar">
-    ${buildBar()}${staleBar()}
+    ${buildBar()}${staleBar()}${alarmBar()}
     <div class="topbar-row">
       <div>
         <div class="view-kicker">${esc(v.group)}</div>
@@ -555,6 +557,8 @@ function kurzLuecken() {
 
   if (!out.length) out.push({ ton: "ok", text: `Nichts. Jedes angelegte System wird geprüft, und für jeden Typ mit
     Sammler sind Zugangsdaten hinterlegt.` });
+  /* Erst danach: es ist keine Lücke in der Messung, sondern eine dahinter. */
+  if (state.runtime?.alarm) out.push(...alarmZeilen().filter(z => z.ton !== "ok"));
   return out;
 }
 
@@ -2818,20 +2822,50 @@ function postRegeln() {
 }
 
 function postWege() {
-  const r = EXAMPLES.route;
-  const tabelle = `<div class="panel-body panel-body--flush tablewrap">
-    <table class="t"><thead><tr><th style="width:34px"></th><th>Kanal</th><th>Ziel</th><th>Ab Schwere</th><th>Ruhezeit</th></tr></thead><tbody>
-      <tr data-sev="idle">
-        <td class="sev">${dot("idle")}</td><td>${esc(r.channel)}</td>
-        <td class="mono faint">${esc(r.to)}</td><td>${esc(r.sev)}</td><td class="faint">${esc(r.quiet)}</td>
-      </tr>
-    </tbody></table></div>`;
+  return `<div class="panel">
+    <div class="panel-head"><h3>Benachrichtigung</h3><span class="hint">wer geweckt wird, wenn niemand hinsieht</span>
+      <div class="spacer"></div><button class="btn btn--sm" data-action="admin-open" data-tab="alarm">Einstellen</button></div>
+    <div class="panel-body col" style="gap:8px">${alarmZeilen().map(z => `<div class="row" style="gap:9px;align-items:flex-start">
+      ${dot(z.ton)}<span style="font-size:13.5px">${z.text}</span></div>`).join("")}</div>
+    <div class="panel-note">Gemeldet werden Störungen, die der Leitstand selbst feststellt. Was Geräte per E-Mail
+      schicken, kommt erst mit dem Posteingang nebenan dazu.</div>
+  </div>`;
+}
 
-  return ausbaupanel("Benachrichtigungswege", "Stufe 6", `ntfy, Telegram, E-Mail und Signal je nach Schwere und
-    Tageszeit — dazu ein Totmannschalter, der nach außen meldet, wenn der Leitstand selbst schweigt. Denn der
-    Leitstand darf nicht die einzige Instanz sein, die weiß, dass etwas kaputt ist.<br><br>
-    <b>Solange das fehlt, ist dieses Werkzeug ein Bildschirm, keine Alarmierung.</b> Wer nicht hinsieht, erfährt
-    nichts — das ist der wichtigste offene Punkt.`, tabelle);
+/* Ob jemand geweckt wird — aus dem, was der Dienst über sich sagt. Wohin
+   gemeldet wird, steht hier nicht: diesen Zustand liest jeder, und das
+   Thema auf einem offenen ntfy-Server ist so gut wie ein Passwort. */
+function alarmZeilen() {
+  const a = state.runtime?.alarm;
+  if (!a) return [{ ton: "idle", text: "Dieser Dienst meldet nicht, ob er benachrichtigt." }];
+  const out = [], t = a.totmann || {};
+  if (a.defekt) out.push({ ton: "crit", text: `<b>Die Einstellungen sind unbrauchbar, es wird nicht gemeldet.</b> ${esc(a.defekt)}` });
+  if (a.fehler) out.push({ ton: "crit", text: `<b>Meldungen kommen nicht an</b> — seit ${esc(fmtWhen(a.fehler.seit))}: ${esc(a.fehler.text)}
+    ${a.wartend ? `${a.wartend} ${a.wartend === 1 ? "wartet" : "warten"} auf Zustellung.` : ""}` });
+  else if (a.an) out.push({ ton: a.wartend ? "warn" : "ok", text: `<b>${esc(a.kanal)}</b> meldet ${a.min === "warn" ? "Warnungen und Kritisches" : "Kritisches"}${
+    a.wiederholen ? `, unquittiert erneut nach ${esc(minutenText(a.wiederholen))}` : ", jede Störung einmal"} — ${
+    a.zuletzt ? `zuletzt ${esc(fmtWhen(a.zuletzt))}` : "bisher gab es nichts zu melden"}.${
+    a.wartend ? ` ${a.wartend} noch nicht hinaus.` : ""}` });
+  else if (!a.defekt) out.push({ ton: "idle", text: `<b>Es wird niemand geweckt.</b> Wer nicht hinsieht, erfährt nichts von einer Störung.` });
+  if (t.an && t.ausgesetzt) out.push({ ton: "crit", text: `<b>Der Totmannschalter schweigt</b>, weil gerade keine Prüfläufe
+    zu Ende kommen. Der Healthcheck dürfte das inzwischen melden.` });
+  else if (t.an && t.fehler) out.push({ ton: "crit", text: `<b>Der Totmannschalter kommt nicht durch</b> — seit
+    ${esc(fmtWhen(t.fehler.seit))}: ${esc(t.fehler.text)}` });
+  else if (t.an) out.push({ ton: "ok", text: `<b>Der Totmannschalter</b> meldet sich jede Minute — ${
+    t.zuletzt ? `zuletzt ${esc(fmtWhen(t.zuletzt))}` : "der erste Ruf steht noch aus"}.` });
+  else out.push({ ton: "idle", text: `Fällt der Leitstand selbst aus, merkt es niemand: der Totmannschalter ist aus.` });
+  return out;
+}
+const minutenText = m => (m % 1440 === 0 ? `${m / 1440} ${m === 1440 ? "Tag" : "Tagen"}`
+  : m % 60 === 0 ? `${m / 60} ${m === 60 ? "Stunde" : "Stunden"}` : `${m} Minuten`);
+
+/* Ein Wecker, der nicht mehr klingelt, gehört quer über jede Ansicht:
+   wer sich auf das Telefon verlässt, schaut sonst nicht nach. */
+function alarmBar() {
+  if (!LIVE() || !state.runtime?.alarm) return "";
+  return alarmZeilen().filter(z => z.ton === "crit").map(z => `<div class="stalebar">${dot("crit")}
+    <span>${z.text}</span><span class="spacer"></span>
+    <button class="btn btn--sm" data-action="admin-open" data-tab="alarm">Ansehen</button></div>`).join("");
 }
 
 /* Sobald der Ingest steht, liefert der Server echte Nachrichten; dann
@@ -3869,6 +3903,7 @@ function viewCfg() {
               rt.verlauf.bytes != null ? mono((rt.verlauf.bytes / 1048576).toFixed(1) + " MB") : "—"} in ${mono(rt.verlauf.verzeichnis)}${
               rt.verlauf.fehler ? `<br><span style="color:var(--crit)">nicht schreibbar: ${esc(rt.verlauf.fehler)}</span>` : ""}`
           : `${dot("idle")} keine Ablage — dieser Dienst schreibt keine Zeitreihen`],
+        ["Benachrichtigung", rt.alarm ? alarmZeilen().map(z => `${dot(z.ton)} ${z.text}`).join("<br>") : "—"],
         ["Zugangsdaten", `liegen in <span class="mono">secrets.json</span> neben dem Bestand, Rechte 0600 — nach außen nur maskiert`],
         ["Schreibrechte", "keine: der Leitstand fragt ab, quittiert und schweigt — er greift nirgends ein"]
       ])}</div>
@@ -3887,17 +3922,19 @@ function viewCfg() {
           <li>Proxmox VE, Backup Server und Mail Gateway über die API</li>
           <li>Störungen mit Bündelung, Quittieren, Stummschalten</li>
           <li>Standort-Bündelung statt Meldungsflut</li>
+          <li>Firewall, AdGuard, Portainer, Mailcow und UniFi über die jeweilige API</li>
+          <li>Zeitreihen auf der Platte, je System über 24 Stunden, 7 und 30 Tage</li>
+          <li>Benachrichtigung über ntfy und ein Totmannschalter — beides ab Werk aus</li>
           <li>Verwaltung: Systeme, Standorte, Tunnel, Startseite, Schwellwerte</li>
         </ul>
       </div>
       <div>
         <div class="sec-title">Fehlt noch</div>
         <ul class="muted" style="margin:0;padding-left:18px;line-height:1.9;font-size:13px">
-          <li><b>Push-Kanäle und Totmannschalter</b> — bis dahin ist das hier ein Bildschirm, keine Alarmierung</li>
           <li>Alarm-Postfach mit Regelwerk (smartd, vzdump, ACME, Herstellergeräte)</li>
-          <li>OPNsense/pfSense: Version, Zustandstabelle, CARP, WireGuard-Handshake, HAProxy</li>
-          <li>TrueNAS, AdGuard, Portainer, Mailcow, Home Assistant über die jeweilige API</li>
-          <li>Wartungsfenster und Zeitreihen über mehr als eine halbe Stunde</li>
+          <li>HAProxy-Backends der Firewall</li>
+          <li>TrueNAS und Home Assistant über die jeweilige API</li>
+          <li>Wartungsfenster</li>
         </ul>
       </div>
     </div></div>
@@ -4714,6 +4751,7 @@ document.addEventListener("click", ev => {
     case "admintab":
       state.adminTab = el.dataset.tab;
       if (state.adminTab === "staende") ladeStaende();
+      if (state.adminTab === "alarm") ladeAlarm();
       render(); break;
     case "admin-new": state.inspector = null; openForm(el.dataset.kind, "new"); break;
     case "admin-edit": state.inspector = null; openForm(el.dataset.kind, "edit", el.dataset.id); break;
@@ -4759,7 +4797,8 @@ document.addEventListener("click", ev => {
       f.data[el.dataset.field] = el.dataset.value;
       zeichneFormular(); break;
     }
-    case "form-test": formTest(); break;
+    case "form-test": if (state.form?.kind === "alarm") alarmTest(el.dataset.kanal); else formTest(); break;
+    case "alarm-edit": alarmForm(); break;
     case "form-save": formSave(); break;
   }
 });
@@ -4826,7 +4865,7 @@ function applyLive(st) {
   SITES = st.sites || []; HOSTS = st.hosts || []; TUNNELS = st.tunnels || []; INCIDENTS = st.incidents || [];
   LINKGROUPS = st.links || []; CERTS = st.certs || []; INTEGRATIONS = st.integrations || [];
   HAPROXY = st.haproxy || []; PEERS = st.peers || []; BACKUPS = st.backups || [];
-  MAILS = st.mails || []; MAILRULES = st.mailrules || []; ROUTES = st.routes || [];
+  MAILS = st.mails || []; MAILRULES = st.mailrules || [];
 
   state.hosts = HOSTS;
   state.tunnels = TUNNELS;
@@ -5121,6 +5160,7 @@ async function formTest() {
 async function formSave() {
   collectForm();
   const f = state.form;
+  if (f.kind === "alarm") return alarmSpeichern();
   if (!f.data.id) { f.error = "Kennung fehlt."; zeichneFormular(); return; }
   if (f.kind === "hosts" && f.data.checksEigen
       && !(f.data.pruef || []).length && !portListe(f.data.pruefPorts).length && !(f.data.pruefRest || []).length) {
@@ -5274,10 +5314,55 @@ async function adminDelete(kind, id) {
   } catch (e) { toast("Nicht entfernt", e.message, "crit"); }
 }
 
+/* ---------- Benachrichtigung ---------- */
+async function ladeAlarm() {
+  if (!LIVE()) return;
+  try { state.alarm = (await window.LEITSTAND.call("GET", "/api/admin/alarm")).einstellung || { ladefehler: "leere Antwort" }; }
+  catch (e) { state.alarm = { ladefehler: e.message }; }
+  finally { state.alarmLaeuft = false; if (!formularOffen()) render(); }
+}
+function alarmForm() {
+  if (!state.alarm || state.alarm.ladefehler) return;
+  state.inspector = null;
+  state.form = { open: true, kind: "alarm", mode: "edit", data: { ...state.alarm, token: undefined }, cred: {}, test: null, error: null, busy: false };
+  render();
+}
+/* Das Token geht nur mit, wenn eines getippt wurde. Fehlt es, behält der
+   Dienst das hinterlegte — `null` heißt ausdrücklich „entfernen". */
+function alarmPayload() {
+  const { data: d, cred } = state.form;
+  return { an: !!d.an, server: d.server || "", thema: d.thema || "", min: d.min,
+    wiederholen: String(d.wiederholen ?? "").trim() === "" ? 0 : Number(d.wiederholen),
+    totmann: !!d.totmann, totmann_url: d.totmann_url || "",
+    token: cred.token || (d.tokenWeg ? null : undefined) };
+}
+async function alarmTest(kanal) {
+  if (!requireLive()) return;
+  collectForm();
+  const f = state.form;
+  f.busy = true; f.error = null; f.alarmTest = null; zeichneFormular();
+  try { f.alarmTest = await window.LEITSTAND.call("POST", "/api/admin/alarm/test", { kanal, ...alarmPayload() }); }
+  catch (e) { f.error = e.message; }
+  f.busy = false; zeichneFormular();
+}
+async function alarmSpeichern() {
+  const f = state.form;
+  if (!LIVE()) { f.error = "Kein Dienst erreichbar — nichts gespeichert."; zeichneFormular(); return; }
+  f.busy = true; f.error = null; zeichneFormular();
+  try {
+    const r = await window.LEITSTAND.call("PUT", "/api/admin/alarm", alarmPayload());
+    state.alarm = r.einstellung;
+    if (r.hinweis) toast("Gespeichert — ohne Token", r.hinweis, "warn");
+    else toast("Gespeichert", r.einstellung.an ? "Störungen werden ab jetzt gemeldet." : "Über ntfy wird nichts gemeldet.", "ok");
+    state.form = null;
+  } catch (e) { f.error = e.message; f.busy = false; }
+  zeichneFormular();
+}
+
 async function ladeStaende() {
   if (!LIVE()) return;
   try { state.staende = await window.LEITSTAND.call("GET", "/api/admin/staende"); }
-  catch (e) { toast("Frühere Stände nicht ladbar", e.message, "crit"); }
+  catch (e) { state.staende = { ladefehler: e.message }; }
   finally { state.staendeLaeuft = false; render(); }
 }
 
@@ -5669,7 +5754,7 @@ npm start        # danach http://localhost:8080</pre>
   </div></div>`;
 
   const tabs = [["hosts", "Systeme"], ["sites", "Standorte"], ["tunnels", "Tunnel"], ["links", "Startseite"],
-    ["settings", "Schwellwerte"], ["staende", "Sicherung"]];
+    ["settings", "Schwellwerte"], ["alarm", "Benachrichtigung"], ["staende", "Sicherung"]];
   const tab = state.adminTab || "hosts";
   const neuWort = { hosts: "System", sites: "Standort", tunnels: "Tunnel" }[tab];
   const head = `<div class="row row-wrap">
@@ -5685,11 +5770,14 @@ npm start        # danach http://localhost:8080</pre>
 
   const body = tab === "settings" ? adminSettings()
     : tab === "staende" ? adminStaende()
+    : tab === "alarm" ? adminAlarm()
     : tab === "sites" ? adminSites()
     : tab === "tunnels" ? adminTunnels()
     : tab === "links" ? adminLinks()
     : adminHosts();
 
+  /* Die Benachrichtigung hat ihre eigene Datei und sagt das selbst. */
+  if (tab === "alarm") return head + body;
   return head + body + `<div class="panel-note" style="border:0;padding-left:2px">Alles hier landet in
     <span class="mono">${esc(state.invFile || "inventory.yaml")}</span>; vor jedem Schreiben wird eine Sicherung als
     <span class="mono">.bak</span> daneben abgelegt. Dieselbe Datei lässt sich von Hand bearbeiten.</div>`;
@@ -5869,6 +5957,83 @@ function adminLinks() {
    ein Sprung ins Dunkle: man erfährt erst hinterher, was man sich geholt
    hat. Deshalb steht zu jedem Stand, wie viel darin steht — und die
    Rückfrage nennt beide Zahlen, die jetzige und die künftige. */
+/* Ein gescheiterter Abruf muss stehen bleiben. Gälte er als „noch nicht
+   geholt", stieße jedes Neuzeichnen den nächsten an — und das ist es, was
+   ein Fehlschlag auslöst. */
+function ladefehler(was, grund, tab) {
+  return `<div class="panel panel--offline"><div class="panel-body">
+    <div class="row" style="gap:9px;align-items:flex-start">${dot("crit")}<span>${esc(was)} sind nicht lesbar: ${esc(grund)}</span></div>
+    <button class="btn btn--sm" style="margin-top:10px" data-action="admintab" data-tab="${tab}">Erneut versuchen</button></div></div>`;
+}
+
+function adminAlarm() {
+  const c = state.alarm;
+  if (!c) {
+    if (!state.alarmLaeuft) { state.alarmLaeuft = true; ladeAlarm(); }
+    return `<div class="panel"><div class="panel-body"><div class="empty">Einstellungen werden geholt …</div></div></div>`;
+  }
+  if (c.ladefehler) return ladefehler("Die Einstellungen der Benachrichtigung", c.ladefehler, "alarm");
+  const zeile = (k, v) => `<dt>${esc(k)}</dt><dd>${v}</dd>`;
+  const mono = v => (v ? `<span class="mono">${esc(v)}</span>` : "—");
+  return `<div class="panel">
+    <div class="panel-head"><h3>Benachrichtigung</h3><span class="hint">wer geweckt wird, wenn niemand hinsieht</span>
+      <div class="spacer"></div><button class="btn btn--primary btn--sm" data-action="alarm-edit">Bearbeiten</button></div>
+    <div class="panel-body col" style="gap:8px">${alarmZeilen().map(z => `<div class="row" style="gap:9px;align-items:flex-start">
+      ${dot(z.ton)}<span style="font-size:13.5px">${z.text}</span></div>`).join("")}
+      <dl class="kv" style="margin-top:8px">
+        ${zeile("ntfy-Server", mono(c.server))}
+        ${zeile("Thema", mono(c.thema))}
+        ${zeile("Token", c.token ? `hinterlegt <span class="mono faint">${esc(c.token)}</span>` : "keines")}
+        ${zeile("Ab Schwere", c.min === "warn" ? "Warnung" : "Kritisch")}
+        ${zeile("Wiederholen", c.wiederholen ? `nach ${esc(minutenText(c.wiederholen))}, solange nicht quittiert` : "nie")}
+        ${zeile("Healthcheck", mono(c.totmann_url))}
+      </dl></div>
+    <div class="panel-note">Gemeldet wird eine neue Störung, eine Verschlechterung und — nach einer Minute ohne Rückfall —
+      die Entwarnung. <b>Quittieren</b> beendet die Wiederholungen, <b>Stummschalten</b> hält alles zurück. Fällt viel auf
+      einmal aus, kommt eine Nachricht mit allem darin.
+      <br>Der <b>Totmannschalter</b> dreht die Richtung um: der Leitstand ruft jede Minute eine Adresse bei einem Dienst
+      <em>außerhalb</em> auf (Healthchecks und Verwandte), und der meldet sich, wenn der Ruf ausbleibt. Nur so fällt auf,
+      wenn der Leitstand selbst, sein Wirt oder der Anschluss ausfällt.
+      <br>Abgelegt in <span class="mono">alarm.json</span> neben dem Bestand, Rechte 0600. Die Datei steht nicht in der
+      Sicherung und nicht in dem, was ohne Anmeldung lesbar ist.</div>
+  </div>`;
+}
+
+function alarmFelder(f, inp, sel) {
+  const d = f.data, t = f.alarmTest;
+  const schalter = (key, text, neben) => `<label class="row" style="gap:9px;cursor:pointer">
+    <span class="switch" role="switch" aria-checked="${!!d[key]}" data-action="form-toggle" data-field="${key}"></span>
+    <span>${text} <span class="faint">— ${neben}</span></span></label>`;
+  const knopf = (kanal, text) => `<div class="row"><button class="btn btn--sm" data-action="form-test" data-kanal="${kanal}" ${
+    f.busy ? "disabled" : ""}>${text}</button></div>`;
+  const hinterlegt = state.alarm?.token;
+  return `
+    <div class="col" style="gap:12px">
+      <div class="sec-title">Meldungen über ntfy</div>
+      ${schalter("an", "Störungen melden", "aus heißt: es geht nichts hinaus")}
+      <div class="admin-grid">
+        ${inp("server", "Server", "nur die Adresse, ohne Thema", { ph: "https://ntfy.example.org" })}
+        ${inp("thema", "Thema", "auf einem offenen Server so gut wie ein Passwort", { ph: "leitstand-k3f9x" })}
+        ${inpc("token", "Token", {}, d.tokenWeg ? "wird beim Speichern entfernt" : hinterlegt ? "hinterlegt — leer lassen, um es zu behalten" : "nur nötig, wenn das Thema geschützt ist", f.cred)}
+        ${sel("min", "Melden ab", [["crit", "Kritisch"], ["warn", "Warnung"]], "darunter bleibt es bei der Anzeige")}
+        ${inp("wiederholen", "Wiederholen nach", "Minuten, solange nicht quittiert — 0 für nie", { ph: "240" })}
+      </div>
+      ${hinterlegt ? schalter("tokenWeg", "Hinterlegtes Token entfernen", "gilt ab dem Speichern") : ""}
+      ${knopf("ntfy", "Test senden")}
+    </div>
+    <div class="col" style="gap:12px">
+      <div class="sec-title">Totmannschalter</div>
+      ${schalter("totmann", "Jede Minute melden, dass noch geprüft wird", "bleibt das aus, schlägt der fremde Dienst Alarm")}
+      <div class="admin-grid">
+        ${inp("totmann_url", "Adresse des Healthchecks", "wird per GET aufgerufen — Takt dort: 1 min, Nachfrist etwa 5 min", { ph: "https://hc.example.org/ping/…" })}
+      </div>
+      ${knopf("totmann", "Aufruf testen")}
+    </div>
+    ${t ? `<div class="row" role="status" style="gap:8px;align-items:flex-start">${dot(t.ok ? "ok" : "crit")}
+      <span style="font-size:13px">${esc(t.detail)}${t.hinweis ? `<br><span class="faint">${esc(t.hinweis)}</span>` : ""}</span></div>` : ""}
+    <p class="admin-hint" style="margin:0">Getestet wird, was gerade in den Feldern steht; gespeichert wird dabei nichts.</p>`;
+}
+
 function adminStaende() {
   const d = state.staende;
   /* Geholt wird erst, wenn jemand hersieht — und von wo auch immer er
@@ -5878,6 +6043,7 @@ function adminStaende() {
     if (!state.staendeLaeuft) { state.staendeLaeuft = true; ladeStaende(); }
     return `<div class="panel"><div class="panel-body"><div class="empty">Frühere Stände werden geholt …</div></div></div>`;
   }
+  if (d.ladefehler) return ladefehler("Frühere Stände", d.ladefehler, "staende");
 
   const zahl = x => x && x.lesbar
     ? `${x.hosts} Systeme · ${x.sites} Standorte · ${x.tunnels} Tunnel`
@@ -6247,6 +6413,7 @@ function schwellenFelder(inp, d) {
    aufgeklapptes Menü ist weg. Nachgezogen wird deshalb nur, was sich
    überhaupt ändern kann: Rumpf und Fuß (siehe `zeichneFormular`). */
 function formTitel(f) {
+  if (f.kind === "alarm") return "Benachrichtigung";
   return f.mode === "new"
     ? (f.kind === "hosts" ? "System anlegen" : f.kind === "sites" ? "Standort anlegen" : "Tunnel anlegen")
     : `${esc(f.data.id)} bearbeiten`;
@@ -6354,7 +6521,7 @@ function formRumpf(f) {
     ${peerFeld(d)}
     <p class="admin-hint" style="margin:0">Eines von beidem muss es sein. Am besten beides: die Messung <b>durch</b> den
       Tunnel sagt, ob gerade etwas hindurchkommt; der Handshake sagt, wann die Strecke zuletzt stand.</p>`;
-  }
+  } else if (f.kind === "alarm") body = alarmFelder(f, inp, sel);
 
   const t = f.test;
   return `${f.error ? `<div class="row" style="gap:8px;align-items:flex-start;color:var(--crit)">${dot("crit")}<span style="font-size:13px;white-space:pre-line">${esc(f.error)}</span></div>` : ""}
@@ -6419,7 +6586,7 @@ function formRumpf(f) {
   L.onAnmeldung = ja => {
     state.angemeldet = ja;
     if (ja) loadAdmin();
-    else { state.adminLoaded = false; state.credentials = {}; state.rawLinks = null; state.form = null; render(); }
+    else { state.adminLoaded = false; state.alarm = null; state.credentials = {}; state.rawLinks = null; state.form = null; render(); }
   };
   L.onFail(msg => { state.connecting = false; state.offline = msg; renderLive(); markSource(); });
   L.onStale(() => { renderLive(); markSource(); });

@@ -56,7 +56,7 @@ export class Secrets {
    die ganze Anmeldung, bei OPNsense ihre Hälfte. Beides gehört nicht in
    eine Antwort, die eine Browserseite anfordern kann. */
 export const SECRET_FIELDS = new Set(["secret", "password", "token", "apiKey", "key", "clientToken"]);
-function mask(v) {
+export function mask(v) {
   const s = String(v ?? "");
   if (!s) return "";
   return s.length <= 6 ? "••••••" : "••••••" + s.slice(-4);
