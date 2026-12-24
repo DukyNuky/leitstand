@@ -2838,3 +2838,29 @@ test("Fenster anlegen und ändern: was angekreuzt ist, geht hinaus", async () =>
   await vm.runInContext("formSave()", sandbox);
   assert.deepEqual([rufe[1][0], rufe[1][1], rufe[1][2].datum], ["PUT", "/api/admin/wartung/w1", null]);
 });
+
+/* Alle 15 Sekunden kommt ein Zustand und zeichnet neu. Wer zwei Schwellwerte
+   nacheinander ändern wollte, verlor dabei den ersten. */
+test("Getippte Schwellwerte überstehen den nächsten Durchlauf — und nur bis zum Verlassen der Seite", async () => {
+  const zustand = await echterZustand(), { sandbox, ziele, LEITSTAND } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+  ui.state.view = "verwaltung"; ui.state.adminTab = "settings"; ui.render();
+  const feld = k => ziele.get("#wrap").innerHTML.match(new RegExp(`data-setting="${k}" value="([^"]*)"`))[1];
+  const alt = feld("disk_warn");
+  let felder = [{ dataset: { setting: "disk_warn" }, value: "81", defaultValue: alt }, { dataset: { setting: "timeout" }, value: feld("timeout"), defaultValue: feld("timeout") }];
+  const echt = sandbox.document.querySelectorAll;
+  sandbox.document.querySelectorAll = s => (s === "[data-setting]" ? felder : echt(s));
+  ui.applyLive(zustand); ui.applyLive(zustand);
+  assert.equal(feld("disk_warn"), "81");
+  zustand.meta.settings.timeout = 7; ui.applyLive(zustand);
+  assert.equal(feld("timeout"), "7", "was niemand angefasst hat, folgt weiter dem Dienst");
+
+  LEITSTAND.call = async () => ({ settings: { ...zustand.meta.settings, disk_warn: 81 } });
+  await vm.runInContext("saveSettings()", sandbox);
+  assert.equal(ui.state.settingsEntwurf, null);
+
+  felder[0].value = "99"; ui.render(); felder = [];
+  ui.state.adminTab = "hosts"; ui.render(); ui.state.adminTab = "settings"; ui.render();
+  assert.equal(feld("disk_warn"), "81", "verlassen heißt verworfen");
+});

@@ -202,6 +202,7 @@ const state = {
   staendeLaeuft: false,
   alarm: null,                /* Einstellungen der Benachrichtigung, Token maskiert */
   alarmLaeuft: false,
+  settingsEntwurf: null,      /* getippte, noch nicht gespeicherte Schwellwerte */
   diagnose: null,             /* Befund zu einem System, siehe diagnoseAnsicht */
   fassung: null,              /* der Stand, mit dem diese Seite geladen wurde */
   gestartet: null,            /* Startzeitpunkt des Dienstes beim Laden dieser Seite */
@@ -4329,7 +4330,14 @@ function render() {
     collectLinks();
     if (a && a.dataset.link) merke("link", a.dataset.link);
     else if (a && a.dataset.group) merke("group", a.dataset.group);
-  }
+  } else if (state.view === "verwaltung" && state.adminTab === "settings") {
+    /* Und für die Schwellwerte: der nächste Durchlauf ist nie weiter als
+       ein paar Sekunden weg, und mit ihm war das Getippte fort. Gemerkt
+       wird nur, was vom Gezeichneten abweicht. */
+    for (const el of document.querySelectorAll("[data-setting]"))
+      if (el.value !== el.defaultValue) (state.settingsEntwurf ||= {})[el.dataset.setting] = el.value;
+    if (a && a.dataset.setting) merke("setting", a.dataset.setting);
+  } else state.settingsEntwurf = null;
   $("#rail-nav").innerHTML = sicher("Navigation", renderRail);
   $("#top").innerHTML = sicher("Kopfzeile", renderTopbar);
   /* Reihenfolge mit Absicht: „verbindet gerade" vor „nicht erreichbar" vor
@@ -5528,6 +5536,9 @@ async function saveSettings() {
   try {
     const r = await window.LEITSTAND.call("PUT", "/api/admin/settings", body);
     state.settings = r.settings;
+    /* Die Felder zeigen danach den gespeicherten Stand, nicht das Getippte. */
+    for (const el of document.querySelectorAll("[data-setting]")) el.defaultValue = el.value;
+    state.settingsEntwurf = null;
     toast("Gespeichert", "Schwellwerte übernommen — gilt ab dem nächsten Durchlauf.", "ok");
     render();
   } catch (e) { toast("Nicht gespeichert", e.message, "crit"); }
@@ -6225,7 +6236,7 @@ function adminStaende() {
 }
 
 function adminSettings() {
-  const s = state.settings || {};
+  const s = { ...state.settings, ...state.settingsEntwurf };
   const f = (key, label, hint) => `<label class="admin-field">
     <span class="admin-label">${esc(label)}</span>
     <input class="admin-input" data-setting="${key}" value="${esc(s[key] ?? "")}">
