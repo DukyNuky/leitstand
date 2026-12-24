@@ -484,7 +484,10 @@ pre.raw {
      hineinzoomt und die Seite verrückt stehen lässt.
    ============================================================ */
 @media (max-width: 900px) {
-  .app { grid-template-columns: 1fr; min-height: 100dvh; }
+  /* minmax(0, …): `1fr` allein wird nie schmaler als sein Inhalt. Die
+     Navigation in einer Zeile zöge dann die ganze Seite auf ihre Breite,
+     statt in sich zu scrollen. */
+  .app { grid-template-columns: minmax(0, 1fr); min-height: 100dvh; }
 
   .rail {
     position: static; height: auto; overflow: visible;
