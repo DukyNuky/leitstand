@@ -179,6 +179,9 @@ function hostView(h, st = {}, settings = {}) {
     checks: (st.checks || []).map(c => ({
       kind: c.kind, port: c.port || null, ok: c.ok, ms: c.ms ?? null,
       detail: c.detail || null, skipped: !!c.skipped,
+      /* Welche Adresse geantwortet hat: die des Systems oder der Name aus
+         seiner Oberfläche. */
+      ziel: c.ziel || null,
       /* Eine als wesentlich gekennzeichnete Prüfung ist nicht eine von
          mehreren, sondern der Dienst selbst — die Oberfläche hebt sie
          deshalb hervor statt sie in einer Reihe mit den übrigen zu zeigen. */
@@ -345,7 +348,11 @@ function siteView(s, hosts, inv, engine) {
   const still = geprüft.filter(h => h.reachable === false);
   const down = überwacht.length > 0 && geprüft.length === überwacht.length && still.length === überwacht.length;
   return {
-    id: s.id, name: s.name, short: s.short || shortOf(s), place: s.place || "",
+    id: s.id, name: s.name, short: s.short || shortOf(s),
+    /* Ein Notbehelf darf nicht aussehen wie eine Angabe: die Oberfläche
+       kennzeichnet jedes Kürzel, das niemand eingetragen hat. */
+    shortAbgeleitet: !s.short,
+    place: s.place || "",
     isp: s.isp || "—", wan: s.wan || "—", wan6: s.wan6 || "—",
     ...wanGelesen(mine),
     primary: !!s.primary,
@@ -414,7 +421,7 @@ function tunnelView(t, st = {}) {
        ICMP-Prüfung sieht dann aus wie eine gescheiterte. */
     checks: (st.checks || []).map(c => ({
       kind: c.kind, port: c.port || null, ok: c.ok, ms: c.ms ?? null,
-      detail: c.detail || null, skipped: !!c.skipped
+      detail: c.detail || null, skipped: !!c.skipped, ziel: c.ziel || null
     })),
     mtu: t.mtu || null, keepalive: t.keepalive || null,
     probe: t.probe?.ip || null,

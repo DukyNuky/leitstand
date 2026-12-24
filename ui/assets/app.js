@@ -28,7 +28,12 @@ const $  = (s, r=document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const byId = (arr, id) => arr.find(x => x.id === id);
 const siteName = id => (SITES.find(s => s.id === id) || {}).name || "—";
-const siteShort = id => (SITES.find(s => s.id === id) || {}).short || "—";
+/* Ein Kürzel, das niemand eingetragen hat, trägt einen Stern: es ist aus
+   der Kennung abgeleitet und nur ein Notbehelf. Ohne den Stern sähe es aus
+   wie eine gepflegte Angabe. */
+const kuerzel = s => (s && s.short ? s.short + (s.shortAbgeleitet ? "*" : "") : "—");
+const kuerzelTitel = s => s.name + (s.shortAbgeleitet ? " — Kürzel aus der Kennung abgeleitet, einzutragen unter Verwaltung → Standorte" : "");
+const siteShort = id => kuerzel(SITES.find(s => s.id === id));
 
 /* Standortkürzel: vier Stellen, Land + Stadt (DEKO = Deutschland/Köln).
    Feste Breite, weil es in Filterleiste, Topologie und jeder Tabellenzeile
@@ -386,7 +391,7 @@ function renderTopbar() {
       <div class="spacer"></div>
       <div class="seg" role="group" aria-label="Standortfilter">
         <button data-action="site" data-site="all" aria-pressed="${state.site === "all"}">Alle</button>
-        ${SITES.map(s => `<button data-action="site" data-site="${s.id}" aria-pressed="${state.site === s.id}" title="${esc(s.name)}">${esc(s.short)}</button>`).join("")}
+        ${SITES.map(s => `<button data-action="site" data-site="${s.id}" aria-pressed="${state.site === s.id}" title="${esc(kuerzelTitel(s))}">${esc(kuerzel(s))}</button>`).join("")}
       </div>
       ${state.view === "kurz" ? "" : `
       <button class="btn" data-action="toggle-problems" aria-pressed="${state.onlyProblems}">
@@ -766,7 +771,7 @@ function siteCard(s) {
         <div class="card-title">${esc(s.name)}</div>
         <div class="card-meta">${esc(untertitel || s.id)}</div>
       </div>
-      <div class="spacer"></div>${chip("plain", s.short)}
+      <div class="spacer"></div><span class="chip chip--plain" title="${esc(kuerzelTitel(s))}">${esc(kuerzel(s))}</span>
     </div>
     <div class="stat-row">
       <div class="stat"><span class="stat-k">WAN</span><span class="stat-v">${wanKurz(s)}</span></div>
@@ -864,7 +869,7 @@ function topoSvg() {
     const r = big ? 34 : 26;
     return `<g class="topo-node" data-action="inspect" data-kind="site" data-id="${s.id}" style="cursor:pointer">
       <rect x="${x - r}" y="${y - 20}" width="${r * 2}" height="40" rx="2" fill="var(--panel-2)" stroke="${col}" stroke-width="1.4"/>
-      <text x="${x}" y="${y - 3}" text-anchor="middle" fill="var(--text)" font-size="12" font-family="Archivo, sans-serif" font-weight="600">${esc(s.short)}</text>
+      <text x="${x}" y="${y - 3}" text-anchor="middle" fill="var(--text)" font-size="12" font-family="Archivo, sans-serif" font-weight="600">${esc(kuerzel(s))}</text>
       <text x="${x}" y="${y + 11}" text-anchor="middle" fill="var(--faint)" font-size="9" font-family="IBM Plex Mono, monospace">${state.hosts.filter(h => h.site === s.id).length} Sys.</text>
     </g>`;
   };
@@ -1808,8 +1813,8 @@ function tunnelPruefungen(t) {
       ${cs.map(c => `<div class="row" style="gap:8px;align-items:flex-start">
         ${c.skipped ? dot("idle") : dot(c.ok ? "ok" : "crit")}
         <span class="mono" style="font-size:12px;min-width:64px">${esc(c.kind + (c.port ? "/" + c.port : ""))}</span>
-        <span style="font-size:13px;min-width:0">${esc(c.detail || (c.ok ? "antwortet" : "keine Antwort"))}</span>
-        <span class="spacer"></span><span class="mono faint" style="font-size:11px">${c.ms != null ? c.ms + " ms" : ""}</span>
+        <span style="font-size:13px;min-width:0">${esc(pruefText(c) || (c.ok ? "antwortet" : "keine Antwort"))}</span>
+        <span class="spacer"></span>${pruefZiel(c)}<span class="mono faint" style="font-size:11px">${c.ms != null ? c.ms + " ms" : ""}</span>
       </div>`).join("")}
     </div>
     ${uebersprungen.length === cs.length ? `<p class="admin-hint" style="margin:6px 0 0">Keine dieser Prüfungen ist
@@ -3344,6 +3349,15 @@ function tunnelStammdaten(t) {
   </dl>`;
 }
 
+/* Wer geantwortet hat. Der Prober hängt es beim zweiten Ziel schon an
+   seinen Satz („… (über name)") — hier hat es einen eigenen Platz, also
+   fällt die Klammer weg. */
+const pruefText = c => {
+  const zusatz = c.ziel ? ` (über ${c.ziel})` : "", d = c.detail || "";
+  return zusatz && d.endsWith(zusatz) ? d.slice(0, -zusatz.length) : d;
+};
+const pruefZiel = c => (c.ziel ? `<span class="mono faint" style="font-size:11px" title="Diese Adresse hat geantwortet">${esc(c.ziel)}</span>` : "");
+
 function pruefungenBlock(g) {
   const checks = g.checks || [];
   return `<div><div class="sec-title">Prüfungen im letzten Durchlauf</div>
@@ -3351,8 +3365,8 @@ function pruefungenBlock(g) {
       ${dot(c.skipped ? "idle" : c.ok ? "ok" : "crit")}
       <span class="mono">${esc(c.kind)}${c.port ? "/" + c.port : ""}</span>
       ${c.wesentlich ? `<span class="chip chip--plain" title="Diese Prüfung ist der Dienst selbst — ihr Ausfall gilt als Störung, nicht als Teilausfall">wesentlich</span>` : ""}
-      <span class="faint" style="min-width:0">${esc(c.detail || "")}</span>
-      <span class="spacer"></span><span class="mono faint">${c.ms != null ? c.ms + " ms" : ""}</span>
+      <span class="faint" style="min-width:0">${esc(pruefText(c))}</span>
+      <span class="spacer"></span>${pruefZiel(c)}<span class="mono faint">${c.ms != null ? c.ms + " ms" : ""}</span>
     </div>`).join("") : '<div class="empty">Noch kein Durchlauf.</div>'}</div>`;
 }
 
@@ -4217,6 +4231,26 @@ const RENDERERS = { kurz:viewKurz, lage:viewLage, sites:viewSites, virt:viewVirt
      bestimmten Gegenstand und wird über #/system/<kennung> erreicht. */
   system:viewSystem };
 
+/* Wirft eine Ansicht, blieb früher eine weiße Fläche — und die liest sich
+   wie „nichts los". Jetzt steht dort, dass etwas kaputt ist und was. Der
+   Rest der Seite bleibt bedienbar: eine fehlerhafte Ansicht darf die
+   übrigen nicht mitnehmen. */
+function sicher(name, zeichne) {
+  try { return zeichne(); }
+  catch (e) {
+    console.error(`[${name}]`, e);
+    return `<div class="panel panel--offline" role="alert"><div class="panel-body">
+      <div class="row" style="gap:10px;align-items:flex-start">${dot("crit")}
+        <div style="min-width:0">
+          <div class="sec-title" style="color:var(--crit)">Anzeigefehler: ${esc(name)}</div>
+          <p class="muted" style="margin:0 0 10px;font-size:13.5px;max-width:64ch">Dieser Teil lässt sich gerade nicht
+            zeichnen. Das ist ein Fehler der Oberfläche und keine Aussage über das Netz: überwacht wird weiter,
+            die übrigen Ansichten sind davon nicht betroffen.</p>
+          <pre class="raw">${esc(e && e.message || e)}</pre>
+        </div></div></div></div>`;
+  }
+}
+
 function render() {
   const scroll = $("#scroll") ? $("#scroll").scrollTop : 0;
   /* Die Schublade hat einen eigenen Bildlauf — ein langes Systemformular
@@ -4240,8 +4274,8 @@ function render() {
     if (a && a.dataset.link) merke("link", a.dataset.link);
     else if (a && a.dataset.group) merke("group", a.dataset.group);
   }
-  $("#rail-nav").innerHTML = renderRail();
-  $("#top").innerHTML = renderTopbar();
+  $("#rail-nav").innerHTML = sicher("Navigation", renderRail);
+  $("#top").innerHTML = sicher("Kopfzeile", renderTopbar);
   /* Reihenfolge mit Absicht: „verbindet gerade" vor „nicht erreichbar" vor
      Inhalt. Die Verwaltung bleibt auch ohne Dienst erreichbar, weil sie
      dann erklärt, was zu tun ist. */
@@ -4249,8 +4283,9 @@ function render() {
     ? `<div class="panel"><div class="empty">Verbinde mit dem Leitstand …</div></div>`
     : (!LIVE() && state.view !== "verwaltung")
       ? viewOffline()
-      : (RENDERERS[state.view] || viewLage)();
-  $("#overlays").innerHTML = renderInspector() + renderAdminForm() + renderPalette();
+      : sicher((VIEWS.find(v => v.id === state.view) || { label: "Systemseite" }).label, RENDERERS[state.view] || viewLage);
+  $("#overlays").innerHTML = sicher("Einzelheiten", renderInspector) + sicher("Formular", renderAdminForm)
+    + sicher("Kommandopalette", renderPalette);
   if ($("#scroll")) $("#scroll").scrollTop = scroll;
   if ($(".inspector-body")) $(".inspector-body").scrollTop = lauf;
   if (focus) {
@@ -4954,7 +4989,7 @@ function openForm(kind, mode, id) {
       const roh = (state.rawSites || []).find(x => String(x.id) === String(id)) || {};
       const oder = v => (v && v !== "—" ? v : "");
       data = {
-        id: s.id, name: s.name, short: oder(s.short), place: oder(s.place),
+        id: s.id, name: s.name, short: s.shortAbgeleitet ? "" : oder(s.short), place: oder(s.place),
         isp: oder(s.isp), wan: oder(s.wan), wan6: oder(s.wan6), primary: !!(s.primary ?? roh.primary)
       };
     } else {
@@ -5702,9 +5737,9 @@ function adminSites() {
         return `<tr>
         <td class="sev">${s.primary ? chip("info", "Haupt") : ""}</td>
         <td class="mono">${esc(s.id)}</td><td>${esc(s.name)}</td>
-        <td class="mono">${KUERZEL.test(s.short || "")
+        <td class="mono">${KUERZEL.test(s.short || "") && !s.shortAbgeleitet
           ? esc(s.short)
-          : `<span class="faint">${esc(s.short || "—")}</span> <span class="chip chip--warn" title="Vier Stellen: Land + Stadt, z. B. DEKO">anpassen</span>`}</td>
+          : `<span class="faint">${esc(kuerzel(s))}</span> <span class="chip chip--warn" title="Vier Stellen: Land + Stadt, z. B. DEKO">anpassen</span>`}</td>
         <td class="faint">${esc(s.place || "—")}</td>
         <td class="faint">${esc(s.isp || "—")}</td>
         <td class="mono">${hosts}</td><td class="mono">${tuns}</td>
@@ -5879,6 +5914,16 @@ function adminStaende() {
   </div>
 
   <div class="panel">
+    <div class="panel-head">${dot("warn")}<h3>Nicht Teil der Sicherung</h3></div>
+    <div class="panel-body"><p class="muted" style="margin:0;font-size:13.5px;max-width:76ch">Ein Stand enthält nur den
+      Bestand. <b>Zugangsdaten sind mit Absicht nicht dabei</b>: sie liegen unverschlüsselt in
+      <span class="mono">secrets.json</span> daneben, und ein Auszug soll sich weitergeben lassen. Beim Zurückholen
+      bleiben die jetzigen stehen; die eines gelöschten Systems kommen nicht wieder und sind neu einzutragen. Wer das
+      ganze Volume verlieren kann, sichert <span class="mono">secrets.json</span> selbst — an einem Ort, der dafür
+      taugt.</p></div>
+  </div>
+
+  <div class="panel">
     <div class="panel-head"><h3>Frühere Stände</h3><span class="hint">${(d.archiv || []).length} Auszüge, ${d.behalten ?? "—"} werden behalten</span></div>
     <div class="panel-body panel-body--flush tablewrap">
       <table class="t"><thead><tr><th>Stand</th><th>Vom</th><th>Inhalt</th><th>Wofür</th><th class="right"></th></tr></thead>
@@ -5887,8 +5932,7 @@ function adminStaende() {
     <div class="panel-note">Zurückholen schreibt den gewählten Stand in
       <span class="mono">${esc((jetzt && jetzt.datei) || "inventory.yaml")}</span> und legt den bisherigen zugleich als
       <span class="mono">.bak</span> ab — der Griff daneben lässt sich also genauso zurücknehmen wie der Fehler,
-      wegen dem man ihn gemacht hat. Zugangsdaten bleiben unberührt; sie stehen in
-      <span class="mono">secrets.json</span> und gehören nicht zum Bestand.
+      wegen dem man ihn gemacht hat.
       ${d.verzeichnis ? `Die Auszüge liegen in <span class="mono">${esc(d.verzeichnis)}</span>.` : ""}</div>
   </div>`;
 }

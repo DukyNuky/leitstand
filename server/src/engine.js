@@ -219,11 +219,11 @@ export class Engine {
     if (h.monitor === false) { this.#ausgenommen(h.id); return; }
 
     const s = this.inv.settings;
-    const results = [];
-    for (const c of h.checks) {
-      const r = await runCheck(c, h, s);
-      results.push({ ...c, ...r });
-    }
+    /* Nebeneinander, nicht nacheinander: jede Prüfung eines toten Systems
+       läuft in ihr Zeitlimit, bei zwei Zielen zweimal. Aufgereiht dauerte
+       der Durchlauf so lange wie das toteste System Prüfungen hat. Die
+       Reihenfolge der Ergebnisse bleibt die der Prüfliste. */
+    const results = await Promise.all(h.checks.map(async c => ({ ...c, ...(await runCheck(c, h, s)) })));
     st.checks = results;
     st.lastRun = new Date().toISOString();
 
@@ -270,7 +270,7 @@ export class Engine {
         + (status === "warn" ? ` (${st.wfails}. Fehlschlag)` : ` — seit ${st.wfails} Durchläufen`);
     } else if (failed.length) {
       status = "warn";
-      note = `Teilausfall: ${failed.map(f => `${f.kind}${f.port ? "/" + f.port : ""} ${f.detail}`).join(", ")}`;
+      note = `Teilausfall: ${ausfallText(failed)}`;
     } else if (st.ms != null && st.ms > (s.slow_ms || 800)) {
       status = "warn"; note = `langsame Antwort: ${st.ms} ms`;
     }
@@ -323,8 +323,7 @@ export class Engine {
       ? [{ kind: "tcp", port: t.probe.port }, { kind: "icmp" }]
       : [{ kind: "icmp" }];
 
-    const results = [];
-    for (const c of checks) results.push({ ...c, ...(await runCheck(c, target, s)) });
+    const results = await Promise.all(checks.map(async c => ({ ...c, ...(await runCheck(c, target, s)) })));
     const hard = results.filter(r => !r.skipped && r.ok !== null);
     const reach = hard.find(r => r.ok);
 
@@ -578,6 +577,22 @@ export class Engine {
       for (const [id, bis] of d.stumm || []) this.stumm.set(id, bis);
     } catch {}
   }
+}
+
+/* Ein zugemachter Port scheitert zweimal, einmal als TCP und einmal als
+   TLS — das ist eine Ursache und wird als eine gemeldet. Zusammengefasst
+   wird nur, was denselben Port *und* denselben Grund nennt: ein offener
+   Port mit kaputtem Handshake ist eine andere Geschichte. */
+export function ausfallText(failed) {
+  const gruppen = new Map();
+  for (const f of failed) {
+    const grund = String(f.detail || "keine Antwort").replace(/^TLS-Zeit/, "Zeit");
+    const k = `${f.port || ""}|${f.port ? grund : f.kind + grund}`;
+    const g = gruppen.get(k);
+    if (g) { if (!g.arten.includes(f.kind)) g.arten.push(f.kind); }
+    else gruppen.set(k, { arten: [f.kind], port: f.port, grund });
+  }
+  return [...gruppen.values()].map(g => `${g.arten.join("+")}${g.port ? "/" + g.port : ""} ${g.grund}`).join(", ");
 }
 
 /* Welchen der gemeldeten Peers meint dieser Tunnel?

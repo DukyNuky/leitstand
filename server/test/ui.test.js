@@ -2613,3 +2613,71 @@ test("Jede Ansicht übersteht einen Zustand, der schon beim Laden da ist", async
     assert.ok(ziele.get("#wrap").innerHTML.length > 50, v);
   }
 });
+
+/* ============================================================
+   Kleinkram aus dem Betrieb
+   ============================================================ */
+
+/* Eine weiße Fläche liest sich wie „nichts los". */
+test("Wirft eine Ansicht, steht dort ein Fehler — und der Rest bleibt bedienbar", async () => {
+  const zustand = await echterZustand();
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  sandbox.console = { ...console, error() {} };
+  ui.applyLive(zustand);
+  vm.runInContext(`RENDERERS.netz = () => { throw new Error("h.gibtsnicht <b>"); }`, sandbox);
+  ui.state.view = "netz"; ui.render();
+  const html = ziele.get("#wrap").innerHTML;
+  assert.match(html, /Anzeigefehler: Netz &amp; Proxy/);
+  assert.match(html, /h\.gibtsnicht &lt;b&gt;/, "der Grund steht da, und zwar als Text");
+  assert.match(ziele.get("#rail-nav").innerHTML, /data-view="lage"/, "die Leiste führt weiter hinaus");
+  ui.state.view = "lage"; ui.render();
+  assert.ok(!/Anzeigefehler/.test(ziele.get("#wrap").innerHTML));
+
+  /* Dasselbe für die Schublade: sie darf die Seite darunter nicht mitnehmen. */
+  vm.runInContext(`inspectorContent = () => { throw new Error("kaputt"); }`, sandbox);
+  ui.state.inspector = { kind: "site", id: "hq" }; ui.render();
+  assert.match(ziele.get("#overlays").innerHTML, /Anzeigefehler: Einzelheiten/);
+  assert.ok(ziele.get("#wrap").innerHTML.length > 200);
+});
+
+test("Ein abgeleitetes Kürzel trägt überall seinen Stern und füllt kein Formular", async () => {
+  const zustand = await echterZustand();
+  Object.assign(zustand.sites.find(s => s.id === "rz"), { short: "RZ", shortAbgeleitet: true });
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+  const seiten = zeichneAlles(sandbox, ziele);
+  for (const v of ["lage", "sites", "netz", "vpn", "verwaltung"])
+    assert.match(seiten[v], />RZ\*</, `${v} zeigt das abgeleitete Kürzel wie ein gepflegtes`);
+  assert.match(seiten.sites, />HQ</, "ein eingetragenes bleibt, wie es ist");
+  assert.match(seiten.lage, /aus der Kennung abgeleitet/);
+
+  vm.runInContext(`openForm("sites", "edit", "rz")`, sandbox);
+  assert.equal(vm.runInContext("state.form.data.short", sandbox), "", "sonst schriebe das Speichern den Notbehelf fest");
+});
+
+test("Prüfungen nennen, wer geantwortet hat — einmal, nicht zweimal", async () => {
+  const zustand = await echterZustand();
+  zustand.hosts[0].checks = [
+    { kind: "tcp", port: 443, ok: true, ms: 3, detail: "Port 443 offen (über web.example.org)", ziel: "web.example.org" },
+    { kind: "tcp", port: 22, ok: false, ms: null, detail: "Verbindung abgewiesen", ziel: null }
+  ];
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(zustand);
+  ui.state.detail = { id: zustand.hosts[0].id, tage: 1 };
+  ui.state.view = "system"; ui.render();
+  const html = ziele.get("#wrap").innerHTML;
+  assert.match(html, /title="Diese Adresse hat geantwortet">web\.example\.org</);
+  assert.ok(!html.includes("über web.example.org"));
+});
+
+test("Der Reiter Sicherung sagt, dass Zugangsdaten nicht dabei sind", async () => {
+  const { sandbox, ziele } = ladeUi();
+  const ui = sandbox.window.LeitstandUI;
+  ui.applyLive(await echterZustand());
+  ui.state.staende = { datei: null, sicherung: null, archiv: [], verzeichnis: null, behalten: 14 };
+  ui.state.adminTab = "staende"; ui.state.view = "verwaltung"; ui.render();
+  assert.match(ziele.get("#wrap").innerHTML, /Zugangsdaten sind mit Absicht nicht dabei/);
+});

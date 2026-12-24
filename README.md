@@ -96,6 +96,10 @@ höchstens einen je Tag. Wie viele bleiben, sagt `LEITSTAND_ARCHIV` (Vorgabe 14,
 man ihn einsetzt — und Zurückholen legt den bisherigen Stand zugleich als
 `.bak` ab, sodass auch der Griff daneben umkehrbar bleibt.
 
+**Zugangsdaten sind nicht Teil dieser Stände.** `secrets.json` liegt
+unverschlüsselt im Volume und wird mit Absicht nicht mitkopiert. Wer das ganze
+Volume verlieren kann, sichert diese Datei selbst, an einem Ort, der dafür taugt.
+
 **Dieses Volume ist der ganze Bestand.** Hängt nach einem Redeploy ein anderes
 auf `/data` — anderer Stapelname, geänderter `LEITSTAND_DATA`, versehentlich
 entferntes Volume —, dann legt der Dienst dort einen neuen Bestand an und
@@ -243,8 +247,13 @@ Zum Nachsehen ohne Oberfläche:
 curl -s http://leitstand:8080/api/version
 {"version":"0.1.0","commit":"9f3c1d2…","shortCommit":"9f3c1d2","branch":"main",
  "committed":"2026-08-20T05:40:00Z","built":"2026-08-20T05:44:12Z",
- "source":"abbild","started":"2026-08-20T05:47:29Z","uptimeSeconds":312}
+ "source":"abbild","started":"2026-08-20T05:47:29Z","uptimeSeconds":312,
+ "zustand":{"fehler":0,"zuletzt":null,"gestoert":false}}
 ```
+
+`zustand` zählt, wie oft sich `/api/state` seit dem Start nicht zusammenbauen
+ließ. Der Healthcheck bleibt davon unberührt — ein Anzeigefehler soll keine
+Neustartschleife auslösen —, der Grund steht im Protokoll.
 
 Die Angaben kommen aus Bauparametern, die
 [`.github/workflows/image.yml`](.github/workflows/image.yml) beim Bauen setzt.

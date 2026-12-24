@@ -376,45 +376,36 @@ Zuordnung zu Standort oder Systemgruppe statt zu einem einzelnen Gerät.
 
 ## Kleinkram aus dem Betrieb
 
-- [ ] **Herzschlag im Ereignisstrom.** `/api/stream` schickt nur, wenn ein
-      Durchlauf fertig ist. Steht das Intervall hoch oder dauert ein Durchlauf,
-      hält ein Reverse Proxy die Verbindung für tot und kappt sie. Ein `: ping`
-      alle 20 s und `X-Accel-Buffering: no` beim Öffnen kosten drei Zeilen.
-      → [`server/src/server.js`](server/src/server.js), `/api/stream`.
-- [ ] **Prüfziel im Inspector zeigen.** Seit Port- und TLS-Prüfung zwei Ziele
-      versuchen (IP, dann Name aus der Adresse), steht im Ergebnis ein Feld
-      `ziel` — `hostView` reicht es nicht weiter. In der Liste „Prüfungen im
-      letzten Durchlauf" gehört hin, *wer* geantwortet hat.
-      → [`server/src/api.js`](server/src/api.js), `hostView.checks`.
-- [ ] **Doppelte Fehlermeldung zusammenfassen.** Ist ein Port zu, meldet der
-      Zustand „tcp/443 Verbindung abgewiesen, tls/443 Verbindung abgewiesen" —
-      zweimal dieselbe Ursache. Nach Port und Text gruppieren.
-      → [`server/src/engine.js`](server/src/engine.js), `Teilausfall`.
-- [ ] **Prüfungen je System nebeneinander laufen lassen.** Sie laufen
-      nacheinander; mit zwei Zielen kostet ein totes System bis zu zweimal das
-      Zeitlimit je Prüfung. Systeme untereinander sind längst nebenläufig.
-      → [`server/src/engine.js`](server/src/engine.js), `#checkHost`.
-- [ ] **Standortkürzel ohne Eintrag.** Fehlt das Kürzel, leitet `shortOf` zwei
-      bis vier Stellen aus der Kennung ab — in Filterleiste und Topologie sieht
-      das aus wie ein gepflegtes Kürzel. In der Verwaltung steht „anpassen"
-      daran, überall sonst nicht. Entweder überall kennzeichnen oder beim Laden
-      einmalig ergänzen. → [`server/src/api.js`](server/src/api.js), `shortOf`.
-- [ ] **Zugangsdaten sichern.** Das Archiv nimmt nur `inventory.yaml` mit;
-      `secrets.json` bleibt außen vor — mit Absicht, aber nirgends steht das.
-      Entweder verschlüsselt mitnehmen oder im Reiter *Sicherung* dazuschreiben,
-      dass Zugangsdaten nicht Teil eines zurückgeholten Standes sind.
+- [x] **Herzschlag im Ereignisstrom.** War schon gebaut (25 s) und nur hier
+      noch offen. Der Takt steht jetzt auf 20 s, und ein Test liest den Strom
+      und wartet auf zwei Schläge.
+- [x] **Prüfziel zeigen.** An jeder geglückten Prüfung steht die Adresse, die
+      geantwortet hat — am System wie am Tunnel. `ziel` gab es bisher nur, wenn
+      der zweite Versuch trug; jetzt immer.
+- [x] **Doppelte Fehlermeldung zusammenfassen.** „tcp+tls/443 Verbindung
+      abgewiesen": gruppiert nach Port und Grund (`ausfallText`). Verschiedene
+      Gründe am selben Port bleiben getrennt.
+- [x] **Prüfungen je System nebeneinander laufen lassen.** Ein totes System
+      kostet noch das längste Zeitlimit, nicht mehr die Summe.
+- [x] **Standortkürzel ohne Eintrag.** Der Dienst schickt `shortAbgeleitet` mit;
+      die Oberfläche hängt überall einen Stern an und sagt am Zeiger, warum. Ins
+      Formular kommt das abgeleitete Kürzel nicht mehr — das nächste Speichern
+      hätte es als gepflegt festgeschrieben.
+- [x] **Zugangsdaten sichern.** Bleiben außen vor, und das steht jetzt im Reiter
+      *Sicherung* in einer eigenen Tafel statt in einem Nebensatz. Eine
+      verschlüsselte Mitnahme bräuchte ein Passwort, das jemand aufheben muss —
+      `secrets.json` von Hand an einen sicheren Ort zu legen ist dasselbe ohne
+      den Umweg.
 - [x] **Testzahl im README.** Stand an zwei Stellen als Zahl und veraltete bei
       jedem Zulauf. Jetzt steht der Satz ohne Zahl.
-- [ ] **Fehler beim Zusammenbauen des Zustands sind unsichtbar.** Der
-      Healthcheck fragt `/api/version`, damit ein Anzeigefehler keine
-      Neustartschleife auslöst — richtig so. Nur merkt dann niemand, wenn
-      `/api/state` dauerhaft 500 liefert. Ein Zähler in `/api/version` und eine
-      Zeile im Log wären genug.
-- [ ] **Ein Zeichenfehler in einer Ansicht hinterlässt eine leere Seite.**
-      Wirft ein Renderer, bleibt `#wrap` leer und die Ausnahme wird im
-      Zustandsstrom verschluckt. Der Aufruf gehört in ein `try`, mit einer roten
-      Kachel statt einer weißen Fläche. → [`ui/assets/app.js`](ui/assets/app.js),
-      `render()`.
+- [x] **Fehler beim Zusammenbauen des Zustands sind unsichtbar.** `/api/version`
+      trägt `zustand: { fehler, zuletzt, gestoert }`, im Protokoll steht eine
+      Zeile je Ursache. Dabei aufgefallen und mitbehoben: scheiterte der Zustand
+      beim Öffnen von `/api/stream`, war der Antwortkopf schon weg — der Versuch,
+      noch einen Fehler zu schreiben, beendete den ganzen Dienst.
+- [x] **Ein Zeichenfehler in einer Ansicht hinterlässt eine leere Seite.** Jeder
+      Teil der Seite zeichnet für sich (`sicher`); wirft einer, steht dort eine
+      rote Kachel mit dem Grund, und der Rest bleibt bedienbar.
 
 ---
 

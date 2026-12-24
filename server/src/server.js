@@ -134,9 +134,31 @@ export function createServer(opts = {}) {
 
   const engine = new Engine(inv, { statePath: stateFile, collectors: makeCollectors(secrets), verlauf });
 
+  /* Der Healthcheck fragt /api/version, damit ein Anzeigefehler keine
+     Neustartschleife auslöst. Damit der Fehler trotzdem jemandem auffällt,
+     wird er hier gezählt und ins Protokoll geschrieben — einmal je Meldung
+     und danach höchstens alle zehn Minuten, denn gebaut wird bei jedem
+     Durchlauf und für jeden Aufruf. */
+  const bau = { fehler: 0, zuletzt: null, gestoert: false };
+  let gemeldet = { text: null, zeit: 0 };
+  const zustand = () => {
+    try {
+      const st = buildState(engine, secrets, bestandInfo());
+      bau.gestoert = false;
+      return st;
+    } catch (e) {
+      bau.fehler++; bau.zuletzt = new Date().toISOString(); bau.gestoert = true;
+      if (gemeldet.text !== e.message || Date.now() - gemeldet.zeit > 600_000) {
+        gemeldet = { text: e.message, zeit: Date.now() };
+        console.error(`[zustand] lässt sich nicht zusammenbauen (${bau.fehler}. Fehler):`, e);
+      }
+      throw Object.assign(new Error("Der Zustand lässt sich nicht zusammenbauen — der Grund steht im Protokoll des Dienstes."), { gezaehlt: true });
+    }
+  };
+
   const clients = new Set();
   engine.onChange(() => {
-    const payload = `data: ${JSON.stringify(buildState(engine, secrets, bestandInfo()))}\n\n`;
+    const payload = `data: ${JSON.stringify(zustand())}\n\n`;
     for (const res of clients) { try { res.write(payload); } catch {} }
   });
 
@@ -170,7 +192,10 @@ export function createServer(opts = {}) {
       return serveStatic(res, p);
     } catch (e) {
       if (e instanceof Inv.InventoryError) return json(res, 400, { error: e.message });
-      console.error("[server]", e);
+      if (!e.gezaehlt) console.error("[server]", e);
+      /* Läuft die Antwort schon, lässt sich kein Fehler mehr hineinschreiben.
+         Der Versuch würfe selbst — und risse den ganzen Dienst mit. */
+      if (res.headersSent) return res.destroy();
       json(res, 500, { error: e.message });
     }
   });
@@ -190,29 +215,30 @@ export function createServer(opts = {}) {
     if ((schreibend || p.startsWith("/api/admin/")) && zugang && !zugang.gilt(sitzungAus(req)))
       return json(res, 401, { error: "Dafür ist eine Anmeldung nötig.", anmeldung: true });
 
-    if (p === "/api/state" && m === "GET") return json(res, 200, buildState(engine, secrets, bestandInfo()));
+    if (p === "/api/state" && m === "GET") return json(res, 200, zustand());
 
     /* Klein und ohne Messwerte — zum Nachsehen per curl und für den
        Abgleich nach einem Redeploy, ohne den ganzen Zustand zu holen. */
     if (p === "/api/version" && m === "GET")
-      return json(res, 200, { ...buildInfo(), started: startedAt, uptimeSeconds: Math.round(process.uptime()) });
+      return json(res, 200, { ...buildInfo(), started: startedAt, uptimeSeconds: Math.round(process.uptime()), zustand: { ...bau } });
 
     if (p === "/api/stream" && m === "GET") {
+      const erster = zustand();                   /* vor dem Kopf — danach gäbe es keine Fehlerantwort mehr */
       res.writeHead(200, {
         "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive",
         /* Für Reverse Proxies, die Antworten sonst puffern und den Strom
            damit erst beim Verbindungsende ausliefern. */
         "x-accel-buffering": "no"
       });
-      res.write(`data: ${JSON.stringify(buildState(engine, secrets, bestandInfo()))}\n\n`);
+      res.write(`data: ${JSON.stringify(erster)}\n\n`);
       clients.add(res);
-      /* Ein Kommentarzeichen alle 25 Sekunden. Der Browser wirft es weg,
+      /* Ein Kommentarzeichen alle 20 Sekunden. Der Browser wirft es weg,
          aber die Strecke bleibt in Bewegung: Mobilfunk-NAT und Proxies
          schließen eine stille Verbindung nach einer halben Minute, und
          zwar wortlos — die Seite hielte die Werte von vorhin dann für
          aktuell. Nötig ist das nur bei langem Prüfintervall; bei kurzem
          trägt ohnehin jeder Durchlauf. */
-      const puls = setInterval(() => { try { res.write(": puls\n\n"); } catch {} }, 25000);
+      const puls = setInterval(() => { try { res.write(": puls\n\n"); } catch {} }, opts.puls || 20000);
       if (puls.unref) puls.unref();
       req.on("close", () => { clearInterval(puls); clients.delete(res); });
       return;

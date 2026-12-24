@@ -482,7 +482,20 @@ async function ersterTreffer(ziele, pruefe) {
     : erst;
 }
 
+/* Wer geantwortet hat, steht immer im Ergebnis, nicht nur beim zweiten
+   Versuch: „Port 443 offen" ist eine halbe Auskunft, solange offen bleibt,
+   auf welcher Adresse. Bei einem Fehlschlag bleibt das Feld leer — da hat
+   niemand geantwortet. */
 export async function runCheck(check, target, settings = {}) {
+  const r = await pruefe(check, target, settings);
+  if (r.ok && !r.ziel) {
+    const ziel = check.kind === "http" ? urlHost(check.url) : targetHost(check, target);
+    if (ziel) return { ...r, ziel };
+  }
+  return r;
+}
+
+async function pruefe(check, target, settings) {
   const timeout = (settings.timeout ?? 4) * 1000;
   const ziele = targetHosts(check, target);
   const host = ziele[0] || null;
