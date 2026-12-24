@@ -518,7 +518,11 @@ pre.raw {
   /* Fingerbreite statt Mauszeigerbreite. */
   .btn { padding: 8px 12px; }
   .btn--sm { padding: 5px 9px; }
-  .seg button { padding: 8px 12px; }
+  /* Passt die Leiste nicht, wird sie geschoben — abgeschnitten wären die
+     hinteren Reiter nicht mehr zu erreichen. */
+  .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .seg::-webkit-scrollbar { display: none; }
+  .seg button { padding: 8px 12px; flex: none; white-space: nowrap; }
 
   /* Tabellen bleiben Tabellen und werden geschoben. */
   .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
